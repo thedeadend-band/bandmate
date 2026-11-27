@@ -1,10 +1,34 @@
 """Small fixed-endpoint Google adapter. Never log tokens, URLs or provider bodies."""
 import json
+from dataclasses import dataclass
 from http.client import HTTPException
 from urllib import request, error, parse
 from django.conf import settings
 from bandmate.credential_vault import unseal
 from calendar_integrations.models import CalendarGoogleAccount, ConnectedCalendar
+from player.models import SiteSettings
+
+
+@dataclass(repr=False)
+class CalendarOAuthClient:
+    client_id: str
+    redirect_uri: str
+    secret: str
+    encrypted: bool
+
+    def token_parameters(self):
+        secret = unseal(None, 'calendar-oauth-client', self.secret) if self.encrypted else self.secret
+        return {'client_id': self.client_id, 'client_secret': secret}
+
+
+def oauth_client(site=None):
+    if site is None:
+        site = SiteSettings.objects.filter(pk=1).first()
+    if site and site.calendar_oauth_client_id:
+        return CalendarOAuthClient(site.calendar_oauth_client_id, site.calendar_oauth_redirect_uri,
+            site.calendar_oauth_secret_ciphertext, True)
+    return CalendarOAuthClient(settings.GOOGLE_CALENDAR_CLIENT_ID, settings.GOOGLE_CALENDAR_REDIRECT_URI,
+        settings.GOOGLE_CALENDAR_CLIENT_SECRET, False)
 
 
 class ProviderError(Exception):
@@ -18,7 +42,7 @@ class NoRedirect(request.HTTPRedirectHandler):
         return None
 
 
-def http_json(url, *, method='GET', body=None, token=None, etag=None, form=False):
+def http_json(url, *, method='GET', body=None, token=None, etag=None, form=False, timeout=20):
     headers = {'Accept': 'application/json'}
     if token:
         headers['Authorization'] = 'Bearer ' + token
@@ -30,7 +54,7 @@ def http_json(url, *, method='GET', body=None, token=None, etag=None, form=False
         headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
     req = request.Request(url, data=data, headers=headers, method=method)
     try:
-        with request.build_opener(NoRedirect).open(req, timeout=20) as response:
+        with request.build_opener(NoRedirect).open(req, timeout=timeout) as response:
             raw = response.read(8 * 1024 * 1024 + 1)
             if len(raw) > 8 * 1024 * 1024:
                 raise ProviderError('response_too_large')
@@ -46,14 +70,39 @@ def http_json(url, *, method='GET', body=None, token=None, etag=None, form=False
 
 
 def exchange_code(code, verifier):
+    client = oauth_client()
     return http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body={
-        'client_id': settings.GOOGLE_CALENDAR_CLIENT_ID, 'client_secret': settings.GOOGLE_CALENDAR_CLIENT_SECRET,
-        'redirect_uri': settings.GOOGLE_CALENDAR_REDIRECT_URI, 'code': code, 'code_verifier': verifier,
+        **client.token_parameters(), 'redirect_uri': client.redirect_uri, 'code': code, 'code_verifier': verifier,
         'grant_type': 'authorization_code'})
 
 
 def identity(token):
     return http_json('https://openidconnect.googleapis.com/v1/userinfo', token=token)
+
+
+def calendar_list(request_page):
+    result, page = [], None
+    for _ in range(settings.GOOGLE_CALENDAR_MAX_PAGES):
+        params = {'maxResults': 250, **({'pageToken': page} if page else {})}
+        data = request_page(params)
+        entries = data.get('items', [])
+        if not isinstance(entries, list):
+            raise ProviderError('invalid_calendar_list')
+        for entry in entries:
+            fields = ('id', 'summary', 'timeZone', 'accessRole')
+            if not isinstance(entry, dict) or any(not isinstance(entry.get(key, ''), str) for key in fields):
+                raise ProviderError('invalid_calendar_list')
+            if not entry.get('deleted') and 0 < len(entry.get('id', '')) <= 1024:
+                result.append({key: entry.get(key, '') for key in fields})
+        page = data.get('nextPageToken')
+        if not page:
+            return result
+    raise ProviderError('calendar_page_limit')
+
+
+def calendar_list_from_token(token):
+    return calendar_list(lambda params: http_json(
+        'https://www.googleapis.com/calendar/v3/users/me/calendarList?' + parse.urlencode(params), token=token))
 
 
 class GoogleCalendarClient:
@@ -75,8 +124,7 @@ class GoogleCalendarClient:
         if not self.token:
             try:
                 tokens = http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body={
-                    'client_id': settings.GOOGLE_CALENDAR_CLIENT_ID,
-                    'client_secret': settings.GOOGLE_CALENDAR_CLIENT_SECRET,
+                    **oauth_client().token_parameters(),
                     'refresh_token': unseal(self.group_id, 'google-calendar-refresh', account.refresh_ciphertext),
                     'grant_type': 'refresh_token'})
                 self.token = tokens['access_token']
@@ -103,14 +151,7 @@ class GoogleCalendarClient:
         ConnectedCalendar.objects.filter(account_id=self.account_id).update(write_enabled=False)
 
     def list_calendars(self):
-        items, page = [], None
-        for _ in range(settings.GOOGLE_CALENDAR_MAX_PAGES):
-            data = self._request('users/me/calendarList', params={'maxResults': 250, **({'pageToken': page} if page else {})})
-            items.extend(data.get('items', []))
-            page = data.get('nextPageToken')
-            if not page:
-                return items
-        raise ProviderError('calendar_page_limit')
+        return calendar_list(lambda params: self._request('users/me/calendarList', params=params))
 
     def calendar(self, calendar_id):
         return self._request('users/me/calendarList/' + parse.quote(calendar_id, safe=''))

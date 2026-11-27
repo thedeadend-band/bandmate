@@ -99,20 +99,21 @@ class LocalEventTests(TestCase):
         self.assertContains(response, 'Practice')
         self.assertNotContains(response, '>Edit</a>')
 
-    def test_combined_calendar_has_stable_ids_and_does_no_sync(self):
+    def test_calendar_hides_existing_feed_sources_and_does_no_sync(self):
         source = CalendarSource.objects.create(group=self.group, name='ICS', ics_url='https://example.com/a.ics')
         CalendarEvent.objects.create(source=source, uid='a', title='Imported', starts_at=self.event.starts_at, ends_at=self.event.ends_at)
-        with patch('player.calendar_sync.sync_due_calendar_sources') as sync:
+        with patch('socket.socket.connect', side_effect=AssertionError('No network')) as sync:
             response = self.client.get(reverse('calendar'))
         sync.assert_not_called()
         self.assertContains(response, f'local:{self.calendar.pk}')
-        self.assertContains(response, f'ics:{source.pk}')
-        self.assertContains(response, 'New event')
+        self.assertNotContains(response, f'ics:{source.pk}')
+        self.assertNotContains(response, 'New event')
         self.assertNotContains(response, 'Private other')
 
-    def test_ics_edit_and_delete_cannot_be_forged(self):
+    def test_legacy_feed_events_cannot_be_accessed(self):
         source = CalendarSource.objects.create(group=self.group, name='ICS', ics_url='https://example.com/a.ics')
         event = CalendarEvent.objects.create(source=source, uid='a', title='Imported', starts_at=self.event.starts_at, ends_at=self.event.ends_at)
+        self.assertEqual(self.client.get(reverse('calendar_events:detail', args=['ics', event.pk])).status_code, 404)
         for action in ['edit', 'delete']:
             self.assertEqual(self.client.post(reverse('calendar_events:' + action, args=['ics', event.pk]), self.payload()).status_code, 404)
         self.assertTrue(CalendarEvent.objects.filter(pk=event.pk).exists())

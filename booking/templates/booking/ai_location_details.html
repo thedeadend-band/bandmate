@@ -1,0 +1,8 @@
+<strong>{{ location.name }}</strong> · {% if location.location_type == 'concert_series' %}Concert Series{% else %}{{ location.location_type|capfirst }}{% endif %}
+{% if location.address %} · {{ location.address }}{% endif %}{% if location.city %} · {{ location.city }}{% endif %}{% if location.state %}, {{ location.state }}{% endif %}
+{% if location.website %} · <a href="{{ location.website }}" rel="noopener noreferrer">Website</a>{% endif %}
+{% if location.latitude and location.longitude %}<p>Coordinates {{ location.latitude }}, {{ location.longitude }}</p>{% endif %}
+{% if location.tags %}<p>Tags · {{ location.tags }}</p>{% endif %}
+{% if location.notes %}<p>{{ location.notes }}</p>{% endif %}
+{% if location.location_evidence %}<blockquote>{{ location.location_evidence }}</blockquote>{% endif %}
+{% if location.location_source_url %}<p><a href="{{ location.location_source_url }}" rel="noopener noreferrer">Location evidence source</a></p>{% endif %}

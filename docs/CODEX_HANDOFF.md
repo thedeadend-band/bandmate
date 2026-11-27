@@ -14,7 +14,7 @@ targeted Gmail import, public-source review, suppression and reminders. See
 and [Phase 5 acceptance](booking/PHASE_5_ACCEPTANCE.md). New routes include
 `/booking/connections/`, `/booking/usage/`, `/booking/records/opportunities/`,
 `/booking/research/`, `/booking/blacklist/`, `/calendar/manage/` and `/calendar/events/`.
-ICS rendering no longer performs synchronous sync; retain its existing timer.
+Google Calendar is the primary external source. Legacy feed sync has been retired.
 Google sync and Booking research/checks use separate workers/locks from audio.
 The scheduler now enqueues opt-in public-URL revisits and purges expired email.
 Optional Brave Search/OpenCage adapters, reviewed public artist gigs, explained

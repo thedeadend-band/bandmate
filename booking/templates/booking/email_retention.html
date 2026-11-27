@@ -1,0 +1,19 @@
+{% extends "player/base.html" %}
+{% block title %}Booking · Imported email retention{% endblock %}
+{% block content %}
+<a href="{% url 'booking:preferences' %}" class="back-link">Back to Preferences</a>
+<div class="wiz-content feature-content">
+  <h1 class="page-title">Booking · Imported email retention</h1>
+  <p>BandMate retains email headers, correspondents, and short excerpts for the period approved on each run.</p>
+  <p><a class="btn btn-secondary" href="{% url 'booking:export_mail' %}">Export retained email excerpts (JSON)</a></p>
+  <details>
+    <summary>Remove all imported email data</summary>
+    <p>This cancels pending Gmail imports and clears retained message metadata, snippets, and copied Gmail evidence for this band. BandMate keeps hashes to prevent re-import. Reviewed booking records and notes are retained. Secured backups follow the operator’s retention policy.</p>
+    <form method="post" action="{% url 'booking:purge_mail' %}" class="wiz-form">
+      {% csrf_token %}
+      <label><input type="checkbox" name="confirm" value="delete_imported_email" required> Remove this band’s imported email metadata and excerpts.</label>
+      <button class="btn btn-secondary" type="submit">Remove imported email data</button>
+    </form>
+  </details>
+</div>
+{% endblock %}

@@ -1,0 +1,9 @@
+{% extends "player/base.html" %}
+{% block title %}AI search setup – Booking{% endblock %}
+{% block content %}
+<div class="wiz-content feature-content">
+  <h1 class="page-title">AI search setup</h1>
+  <p role="alert">{{ message }}</p>
+  <p><a href="{% url 'booking:jobs' %}">Back to Jobs</a></p>
+</div>
+{% endblock %}

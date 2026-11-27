@@ -1,6 +1,23 @@
 {% extends "player/base.html" %}
+{% load static %}
 {% block title %}{{ title }} – Booking{% endblock %}
-{% block content %}{% include "booking/record_nav.html" %}<div class="wiz-content feature-content">
-<h1 class="page-title">{{ title|capfirst }} · {{ active_group.name }}</h1>
+{% block content %}<div class="wiz-content feature-content">
+<h1 class="page-title">{{ title|capfirst }}</h1>
 <form method="post" class="wiz-form">{% csrf_token %}{% include "player/feature_form_fields.html" %}
-<button class="btn btn-add" type="submit">Save record</button></form></div>{% endblock %}
+{% if kind == 'opportunities' or kind == 'gigs' %}
+<p data-opportunity-contact>Booking contact is selected from the location.</p>
+{{ location_contacts|json_script:"booking-location-contacts" }}
+<script defer src="{% static 'booking/opportunity_contact.js' %}?v=2"></script>
+{% endif %}
+{% if confirmation_form %}
+<fieldset data-confirm-gig-options class="form-group">
+  <legend>When confirming this opportunity</legend>
+  {% include "player/feature_form_fields.html" with form=confirmation_form %}
+</fieldset>
+{% endif %}
+<button class="btn btn-add" type="submit">{% if kind == 'gigs' %}Save gig{% else %}Save record{% endif %}</button></form>
+{% if kind == 'locations' and record.pk and record.latitude == None and record.longitude == None %}
+{% url 'booking:location_coordinates' record.pk as lookup_url %}
+{% include "booking/coordinate_lookup.html" with lookup_url=lookup_url %}
+{% endif %}
+</div>{% endblock %}

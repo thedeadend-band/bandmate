@@ -49,17 +49,17 @@ class BookingFoundationTests(TestCase):
 
     def test_every_booking_page_role_matrix(self):
         for user, expected in [(self.manager, [200, 200, 200]),
-                               (self.editor, [200, 404, 404]),
-                               (self.viewer, [200, 404, 404]),
-                               (self.member, [404, 404, 404]),
+                               (self.editor, [200, 200, 200]),
+                               (self.viewer, [200, 200, 200]),
+                               (self.member, [200, 200, 200]),
                                (self.staff, [404, 404, 404])]:
             self.login(user)
-            for route, status in zip(['overview', 'settings', 'roles'], expected):
+            for route, status in zip(['overview', 'settings', 'preferences'], expected):
                 with self.subTest(user=user.username, route=route):
                     self.assertEqual(self.client.get(reverse('booking:' + route)).status_code, status)
 
     def test_sidebar_matches_role_and_toggle(self):
-        for user, visible in [(self.manager, True), (self.member, False), (self.staff, False)]:
+        for user, visible in [(self.manager, True), (self.member, True), (self.staff, False)]:
             self.login(user)
             response = self.client.get(reverse('calendar'))
             self.assertEqual(reverse('booking:overview') in response.content.decode(), visible)
@@ -70,7 +70,7 @@ class BookingFoundationTests(TestCase):
     def test_disable_blocks_all_reads_and_posts_preserving_profile(self):
         self.login(self.manager)
         BookingSettings.objects.filter(group=self.a).update(enabled=False, search_center='Seattle')
-        for route in ['overview', 'settings', 'roles']:
+        for route in ['overview', 'settings', 'preferences']:
             for method in [self.client.get, self.client.post]:
                 with self.subTest(route=route, method=method):
                     self.assertIn(method(reverse('booking:' + route)).status_code, [404, 405])
@@ -100,32 +100,8 @@ class BookingFoundationTests(TestCase):
         self.assertContains(response, 'Ensure this value is greater than or equal to 1.')
         self.assertEqual(BookingSettings.objects.get(group=self.a).radius_miles, 100)
 
-    def test_role_tampering_and_editor_self_promotion_denied(self):
-        self.login(self.manager)
-        response = self.client.post(reverse('booking:roles'), {
-            'membership': self.other_membership.pk, 'role': 'booking_viewer'})
-        self.assertEqual(response.status_code, 404)
-        self.login(self.editor)
-        response = self.client.post(reverse('booking:roles'), {
-            'membership': self.memberships[self.editor.pk].pk, 'role': 'booking_manager'})
-        self.assertEqual(response.status_code, 404)
 
-    def test_role_changes_immediately_apply_and_are_audited(self):
-        self.login(self.manager)
-        self.client.post(reverse('booking:roles'), {
-            'membership': self.memberships[self.editor.pk].pk, 'role': 'booking_manager'})
-        self.login(self.editor)
-        self.assertEqual(self.client.get(reverse('booking:settings')).status_code, 200)
-        BookingMembershipRole.objects.filter(membership__user=self.editor).update(role='booking_viewer')
-        self.assertEqual(self.client.post(reverse('booking:settings'), {'radius_miles': 20}).status_code, 404)
-        self.assertTrue(GroupAccessAudit.objects.filter(action='booking.bookingmembershiprole.role').exists())
 
-    def test_last_manager_cannot_be_removed(self):
-        self.login(self.shared, self.b)
-        BookingSettings.objects.filter(group=self.b).update(enabled=True)
-        response = self.client.post(reverse('booking:roles'), {
-            'membership': self.other_membership.pk, 'role': ''})
-        self.assertContains(response, 'Assign another manager')
 
     def test_membership_removal_cascades_both_roles_without_resurrection(self):
         membership = self.memberships[self.manager.pk]
@@ -135,7 +111,7 @@ class BookingFoundationTests(TestCase):
         self.assertFalse(BookingMembershipRole.objects.filter(membership__user=self.manager).exists())
         self.assertFalse(GroupCalendarRole.objects.filter(membership__user=self.manager).exists())
         self.login(self.manager)
-        self.assertEqual(self.client.get(reverse('booking:overview')).status_code, 404)
+        self.assertEqual(self.client.get(reverse('booking:overview')).status_code, 200)
 
     def test_invalid_role_rejected_by_database(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
@@ -152,35 +128,23 @@ class BookingFoundationTests(TestCase):
         self.assertTrue(GroupAccessAudit.objects.filter(
             action='membership.removed', target=f'user:{self.manager.pk}', actor=self.staff).exists())
 
-    def test_inactive_manager_does_not_count_as_a_replacement(self):
-        User.objects.filter(pk=self.shared.pk).update(is_active=False)
-        self.login(self.manager)
-        response = self.client.post(reverse('booking:roles'), {
-            'membership': self.memberships[self.manager.pk].pk, 'role': ''})
-        self.assertContains(response, 'Assign another manager')
 
     def test_staff_bootstrap_requires_member_and_does_not_grant_staff_access(self):
         self.login(self.staff, self.b)
         BookingMembershipRole.objects.filter(membership=self.other_membership).delete()
         url = reverse('admin_group_features', args=[self.b.pk])
         response = self.client.post(url, {'booking_enabled': 'on',
-                                         'booking_manager': self.memberships[self.manager.pk].pk})
+                                         'calendar_manager': self.memberships[self.manager.pk].pk})
         self.assertContains(response, 'Select a valid choice')
         self.assertFalse(BookingSettings.objects.get(group=self.b).enabled)
         response = self.client.post(url, {'booking_enabled': 'on',
-                                         'booking_manager': self.other_membership.pk,
                                          'calendar_manager': self.other_membership.pk})
         self.assertEqual(response.status_code, 302)
         self.assertTrue(BookingSettings.objects.get(group=self.b).enabled)
         self.assertEqual(self.client.get(reverse('booking:overview')).status_code, 404)
         self.assertEqual(GroupCalendarRole.objects.get(membership=self.other_membership).role, 'calendar_manager')
-        self.assertEqual(GroupAccessAudit.objects.filter(group=self.b).count(), 3)
+        self.assertEqual(GroupAccessAudit.objects.filter(group=self.b).count(), 2)
 
-    def test_staff_cannot_replace_existing_manager_from_feature_form(self):
-        self.login(self.staff)
-        self.client.post(reverse('admin_group_features', args=[self.a.pk]), {
-            'booking_enabled': 'on', 'booking_manager': self.memberships[self.member.pk].pk})
-        self.assertFalse(BookingMembershipRole.objects.filter(membership__user=self.member).exists())
 
     def test_feature_controls_staff_only(self):
         self.login(self.manager)
@@ -193,12 +157,11 @@ class BookingFoundationTests(TestCase):
         self.client = Client(enforce_csrf_checks=True)
         self.login(self.manager)
         self.assertEqual(self.client.post(reverse('booking:settings'), {'radius_miles': 1}).status_code, 403)
-        self.assertEqual(self.client.post(reverse('booking:roles')).status_code, 403)
 
-    def test_calendar_manager_does_not_grant_booking(self):
+    def test_booking_access_follows_membership(self):
         GroupCalendarRole.objects.create(membership=self.memberships[self.member.pk], role='calendar_manager')
         self.login(self.member)
-        self.assertEqual(self.client.get(reverse('booking:overview')).status_code, 404)
+        self.assertEqual(self.client.get(reverse('booking:overview')).status_code, 200)
 
     def test_background_stubs_never_call_network(self):
         with tempfile.TemporaryDirectory() as directory, patch('socket.socket.connect', side_effect=AssertionError('Network forbidden')):

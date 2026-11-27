@@ -11,6 +11,10 @@ class BudgetPaused(ValueError):
     pass
 
 
+def allowed_models(config):
+    return tuple(config.ai_model_pricing) if config.ai_model_pricing is not None else settings.BOOKING_OPENAI_MODELS
+
+
 def amount(value):
     try:
         value = Decimal(str(value))
@@ -38,7 +42,7 @@ def locked_config(group):
 def check_allowance(group, config, model, extra_cost=Decimal(0), extra_requests=0):
     today = timezone.now().date()  # UTC periods, independent of server/user TZ.
     credential = BookingOpenAICredential.objects.filter(group=group, test_status='succeeded').exclude(key_ciphertext='').first()
-    if not credential or model not in settings.BOOKING_OPENAI_MODELS or model != config.ai_model or model not in credential.available_models:
+    if not credential or model not in allowed_models(config) or model != config.ai_model or model not in credential.available_models:
         raise BudgetPaused('model_or_credential_unavailable')
     rows = BookingBudgetReservation.objects.filter(group=group).exclude(status='released')
     cost = rows.filter(period=today.replace(day=1)).aggregate(total=Sum(Case(

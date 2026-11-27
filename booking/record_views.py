@@ -9,11 +9,12 @@ from django.forms.models import model_to_dict
 from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.urls import reverse
 from django.core.serializers.json import DjangoJSONEncoder
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from player.group_permissions import audit
 from .permissions import require_booking
-from .models import BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingSuppression
+from .models import BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression
 from .record_forms import FORMS, FollowUpForm, SuppressionForm
 from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band
 
@@ -37,7 +38,17 @@ def directory(request, kind):
     rows = visible_rows(request.active_group, kind)
     query = request.GET.get('q', '').strip()[:200]
     if query:
-        rows = rows.filter(Q(name__icontains=query) | Q(city__icontains=query) | Q(tags__icontains=query))
+        fields = Q(name__icontains=query)
+        if kind == 'opportunities':
+            fields |= Q(venue__name__icontains=query) | Q(venue__city__icontains=query) | Q(contact__name__icontains=query)
+        elif kind == 'contacts':
+            fields |= Q(tags__icontains=query)
+            fields |= Q(email__icontains=query) | Q(phone__icontains=query)
+        else:
+            fields |= Q(tags__icontains=query) | Q(city__icontains=query)
+            if kind == 'locations':
+                fields |= Q(state__icontains=query) | Q(address__icontains=query)
+        rows = rows.filter(fields)
     if kind == 'opportunities':
         year = request.GET.get('year', '')
         if year.isdigit():
@@ -59,6 +70,10 @@ def directory(request, kind):
             rows = [row for row in rows if not row.ranking['excluded'] and not row.ranking['outside_radius']]
         rows.sort(key=lambda row: (-row.ranking['score'], row.name.casefold()))
     return render(request, 'booking/directory.html', {'nav_active': 'booking', 'kind': kind,
+        'page_title': {'contacts': 'Contacts', 'opportunities': 'Opportunities', 'artists': 'Peers', 'artist_gigs': 'Peer gigs'}.get(kind, kind.title()),
+        'map_locations': [{'name': row.name, 'lat': float(row.latitude), 'lng': float(row.longitude),
+            'url': reverse('booking:location_detail', args=[row.pk])} for row in rows
+            if row.latitude is not None and row.longitude is not None] if kind == 'locations' else [],
         'page': Paginator(rows, 30).get_page(request.GET.get('page')), 'query': query,
         'stage_choices': BookingOpportunity.Stage.choices, 'can_edit': role in EDIT_ROLES,
         'is_manager': role == BookingMembershipRole.Role.MANAGER, 'kinds': RECORDS})
@@ -70,29 +85,58 @@ def edit_record(request, kind, record_id=None):
     require_booking(request.user, request.active_group, EDIT_ROLES)
     model = record_model(kind)
     record = get_object_or_404(model, pk=record_id, group=request.active_group, is_archived=False) if record_id else model(group=request.active_group)
-    initial = {'event_year': timezone.now().year + 1} if kind == 'opportunities' and not record_id else {}
+    initial = {}
     if kind == 'opportunities' and not record_id and request.method == 'GET' and request.GET.get('from'):
         original_id = request.GET['from']
         if not original_id.isdigit():
             raise Http404
         original = get_object_or_404(BookingOpportunity, pk=original_id, group=request.active_group)
-        initial.update({field: getattr(original, field) for field in ['name', 'city', 'website', 'organization', 'venue', 'contact', 'series', 'category', 'priority', 'tags']})
-        initial['event_year'] = original.event_year + 1
+        initial.update({field: getattr(original, field) for field in ['name', 'venue', 'priority']})
         # Deliberately do not copy last year's event/application/deadline dates.
     form = FORMS[kind](request.POST if request.method == 'POST' else None, instance=record, group=request.active_group, initial=initial)
+    confirmation_form = None
+    if kind == 'opportunities' and not hasattr(record, 'gig'):
+        from .gig_forms import GigCalendarForm
+        from .services.gig_workflow import writable_calendars
+        calendars = writable_calendars(request.user, request.active_group)
+        confirmation_form = GigCalendarForm(request.POST if request.method == 'POST' else None, prefix='gig')
+        confirmation_form.set_calendars(calendars)
     status = 200
     if request.method == 'POST' and form.is_valid():
+        confirming = confirmation_form is not None and form.cleaned_data['stage'] == BookingOpportunity.Stage.CONFIRMED
         try:
-            record = save_record(form, request.user, request.active_group, form.cleaned_data.get('revision'))
+            if confirming and not confirmation_form.is_valid():
+                raise ValidationError('Review the gig options before confirming this opportunity.')
+            with transaction.atomic():
+                record = save_record(form, request.user, request.active_group, form.cleaned_data.get('revision'))
+                if confirming:
+                    from .scheduled_gig_views import after_save
+                    from .services.gig_workflow import add_to_calendar
+                    gig = BookingGig.objects.get(group=request.active_group, opportunity=record)
+                    target = confirmation_form.cleaned_data['calendar']
+                    if target:
+                        add_to_calendar(gig, request.user, target, calendars[target])
+                    return after_save(gig, confirmation_form)
+            if kind in ('contacts', 'locations'):
+                return redirect('booking:contact_detail' if kind == 'contacts' else 'booking:location_detail', record_id=record.pk)
             return redirect('booking:record_detail', kind=kind, record_id=record.pk)
         except ValidationError as exc:
             form.add_error(None, exc)
             status = 409
         except IntegrityError:
-            form.add_error(None, 'A record with this email or annual series edition already exists. Review or merge the existing records.')
+            form.add_error(None, 'This change conflicts with an existing record or relationship.')
             status = 409
+    location_contacts = {}
+    if kind == 'opportunities':
+        from .models import BookingContactLocation
+        location_contacts = {str(link.location_id): {
+            'name': link.contact.name, 'url': reverse('booking:contact_detail', args=[link.contact_id]),
+        } for link in BookingContactLocation.objects.filter(group=request.active_group,
+            contact__is_archived=False, location__is_archived=False).select_related('contact')}
+    labels = {'opportunities': 'opportunity', 'artist_gigs': 'peer gig', 'artists': 'peer'}
     return render(request, 'booking/record_form.html', {'nav_active': 'booking', 'form': form, 'kind': kind,
-        'record': record, 'title': ('Edit ' if record_id else 'Add ') + kind.rstrip('s')}, status=status)
+        'record': record, 'location_contacts': location_contacts, 'confirmation_form': confirmation_form,
+        'title': ('Edit ' if record_id else 'Add ') + labels.get(kind, kind.rstrip('s'))}, status=status)
 
 
 @login_required
@@ -103,13 +147,14 @@ def record_detail(request, kind, record_id):
     purge_messages(request.active_group, expired_only=True)
     record = get_object_or_404(record_model(kind), pk=record_id, group=request.active_group)
     index = SuppressionIndex(request.active_group)
-    related = [(field.replace('_', ' ').title(), getattr(record, field)) for field in ['organization', 'venue', 'contact', 'series', 'artist'] if getattr(record, field + '_id', None)]
-    from .models import BookingDraft, BookingGigPlan, BookingRehearsal
+    related = [(field.replace('_', ' ').title(), getattr(record, field)) for field in ['venue', 'contact', 'artist'] if getattr(record, field + '_id', None)] if kind != 'opportunities' else []
+    from .models import BookingDraft
     return render(request, 'booking/record_detail.html', {'nav_active': 'booking', 'kind': kind, 'record': record,
-        'related': related, 'blocked': index.blocked(record), 'no_contact': index.blocked(record, sending=True),
-        'has_gig_preparation': kind == 'opportunities' and (
-            BookingGigPlan.objects.filter(group=request.active_group, opportunity_id=record.pk).exists()
-            or BookingRehearsal.objects.filter(group=request.active_group, opportunity_id=record.pk).exists()),
+        'related': related,
+        'locations': record.locations.filter(group=request.active_group, is_archived=False)
+            if kind == 'contacts' else [],
+        'location_contacts': record.contacts.filter(group=request.active_group, is_archived=False)
+            if kind == 'locations' else [], 'blocked': index.blocked(record), 'no_contact': index.blocked(record, sending=True),
         'drafts': BookingDraft.objects.filter(group=request.active_group, opportunity=record).order_by('-created_at') if kind == 'opportunities' else [],
         'can_edit': role in EDIT_ROLES and not record.is_archived,
         'is_manager': role == BookingMembershipRole.Role.MANAGER,
@@ -211,8 +256,11 @@ def export_records(request):
     require_booking(request.user, request.active_group, [BookingMembershipRole.Role.MANAGER])
     from .services.imports import purge_messages
     purge_messages(request.active_group, expired_only=True)
-    data = {kind: [dict(model_to_dict(row), identity=str(row.identity))
+    data = {kind: [dict(model_to_dict(row, exclude=['locations']), identity=str(row.identity))
         for row in model.objects.filter(group=request.active_group)] for kind, model in RECORDS.items()}
+    from .models import BookingContactLocation
+    data['contact_locations'] = list(BookingContactLocation.objects.filter(group=request.active_group)
+        .values('contact_id', 'location_id'))
     for label, model in [('evidence', BookingEvidence), ('suppressions', BookingSuppression), ('reminders', BookingFollowUp)]:
         data[label] = [model_to_dict(row) for row in model.objects.filter(group=request.active_group)]
     response = HttpResponse(json.dumps(data, cls=DjangoJSONEncoder, indent=2), content_type='application/json')

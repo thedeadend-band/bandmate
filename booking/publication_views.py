@@ -29,6 +29,10 @@ def publication(request, opportunity_id):
     require_booking(request.user, request.active_group, EDIT_ROLES)
     group = request.active_group
     opportunity = get_object_or_404(BookingOpportunity, group=group, pk=opportunity_id)
+    if hasattr(opportunity, 'gig'):
+        if request.method == 'POST':
+            raise Http404
+        return redirect(opportunity.gig)
     targets = [('local', c) for c in BandmateLocalCalendar.objects.filter(group=group, is_enabled=True)]
     targets += [('google', c) for c in ConnectedCalendar.objects.filter(account__group=group, is_enabled=True)]
     targets = [(kind, c) for kind, c in targets if source_write_allowed(request.user, group, c)]
@@ -39,7 +43,7 @@ def publication(request, opportunity_id):
     link = BookingCalendarPublication.objects.filter(group=group, opportunity=opportunity, target=selected).select_related('operation').first()
     event = event_for(link) if link else None
     initial = {'operation_key': uuid.uuid4(), 'title': group.name + ' — ' + opportunity.name,
-        'timezone': calendar.timezone if calendar else 'UTC', 'location': opportunity.venue.address if opportunity.venue_id else opportunity.city,
+        'timezone': calendar.timezone if calendar else 'UTC', 'location': opportunity.venue.address if opportunity.venue_id else '',
         'is_all_day': True, 'start_date': opportunity.event_date,
         'end_date': opportunity.event_date + timedelta(days=1) if opportunity.event_date else None}
     if event:
@@ -61,6 +65,8 @@ def publication(request, opportunity_id):
                 require_booking(request.user, group, EDIT_ROLES)
                 require_source_write(request.user, group, calendar)
                 opportunity.refresh_from_db()
+                if hasattr(opportunity, 'gig'):
+                    raise Http404
                 link = BookingCalendarPublication.objects.filter(group=group, opportunity=opportunity, target=selected).select_related('operation').first()
                 if link and str(link.revision) != request.POST.get('publication_revision'):
                     raise ValidationError('The publication changed; reload and review it.')

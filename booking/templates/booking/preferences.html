@@ -1,0 +1,12 @@
+{% extends "player/base.html" %}
+{% block title %}Booking · Preferences{% endblock %}
+{% block content %}
+<div class="section-header"><h1 class="page-title">Booking · Preferences</h1></div>
+<p class="booking-intro">Set this band's booking criteria and contact restrictions.</p>
+<div class="booking-grid">
+  <section class="booking-panel"><h2>Search Information</h2><p>Location, radius, genres, target years and excluded cities.</p><a class="btn btn-secondary" href="{% url 'booking:settings' %}">Edit search information</a></section>
+  <section class="booking-panel"><h2>Blacklist &amp; opt-outs</h2><p>Manage hidden records and contacts who should not receive outreach.</p><a class="btn btn-secondary" href="{% url 'booking:suppressions' %}">Manage restrictions</a></section>
+  <section class="booking-panel"><h2>Imported email retention</h2><p>Export or remove retained email data for this band.</p><a class="btn btn-secondary" href="{% url 'booking:email_retention' %}">Manage email retention</a></section>
+  <section class="booking-panel"><h2>Booking records</h2><a class="btn btn-secondary" href="{% url 'booking:export_records' %}">Export records</a></section>
+</div>
+{% endblock %}

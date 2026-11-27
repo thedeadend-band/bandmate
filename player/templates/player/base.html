@@ -24,7 +24,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200..800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{% static 'player/css/style.css' %}?v=24">
+  <link rel="stylesheet" href="{% static 'player/css/style.css' %}?v=29">
   {% block extra_head %}{% endblock %}
 </head>
 <body>
@@ -74,21 +74,57 @@
       </button>
     </div>
     <nav class="sidebar-nav">
+      {% if can_view_booking %}
+      <div class="sidebar-nav-row">
+        <a href="{% url 'booking:overview' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'overview' %} active{% endif %}">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 5V3h8v2M3 11h18M10 11v3h4v-3"/></svg>
+          Booking
+        </a>
+        <button type="button" class="sidebar-nav-item sidebar-subnav-toggle" id="booking-subnav-toggle"
+                aria-label="Booking subcategories" aria-expanded="false" aria-controls="booking-subnav">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+      </div>
+      <div class="sidebar-subnav" id="booking-subnav" role="group" aria-label="Booking" hidden>
+        <a href="{% url 'booking:contacts' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'contacts' %} active{% endif %}">Contacts</a>
+        <a href="{% url 'booking:jobs' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'jobs' %} active{% endif %}">Jobs</a>
+        <a href="{% url 'booking:locations' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'locations' %} active{% endif %}">Locations</a>
+        <a href="{% url 'booking:directory' 'opportunities' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'opportunities' %} active{% endif %}">Opportunities</a>
+        <a href="{% url 'booking:drafts' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'outreach' %} active{% endif %}">Outreach</a>
+        <a href="{% url 'booking:directory' 'artists' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'comparisons' %} active{% endif %}">Peers</a>
+        {% if is_booking_manager %}<a href="{% url 'booking:preferences' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'preferences' %} active{% endif %}">Preferences</a>{% endif %}
+        <a href="{% url 'booking:research' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'review' %} active{% endif %}">Review</a>
+        <a href="{% url 'booking:usage' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'usage' %} active{% endif %}">Usage/Activity</a>
+      </div>
+      {% endif %}
+      <a href="{% url 'calendar' %}" class="sidebar-nav-item{% if nav_active == 'calendar' %} active{% endif %}">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
+        </svg>
+        Calendar
+      </a>
       <a href="{% url 'song_list' %}" class="sidebar-nav-item{% if nav_active == 'multitrack' %} active{% endif %}">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
         </svg>
         Catalog
       </a>
-      <a href="{% url 'group_songs' %}" class="sidebar-nav-item{% if nav_active == 'songs' %} active{% endif %}">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path d="M2 5h5M4.5 2.5v5"/></svg>
-        Songs
+      <a href="{% url 'gig_list' %}" class="sidebar-nav-item{% if nav_active == 'gigs' %} active{% endif %}">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14M15 9h.01M15 15h.01"/></svg>
+        Gigs
       </a>
-      <a href="{% url 'wizard_start' %}" class="sidebar-nav-item{% if nav_active == 'song_wizard' %} active{% endif %}">
+      <a href="{% url 'lyrics_home' %}" class="sidebar-nav-item{% if nav_active == 'lyrics' %} active{% endif %}">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
+          <path d="M4 5h16"/><path d="M4 12h10"/><path d="M4 19h16"/>
         </svg>
-        Song Wizard
+        Lyrics
+      </a>
+      <a href="{% url 'queue_list' %}" class="sidebar-nav-item{% if nav_active == 'queue' %} active{% endif %}">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
+          <polyline points="3 6 4 7 6 5"/><polyline points="3 12 4 13 6 11"/><polyline points="3 18 4 19 6 17"/>
+        </svg>
+        Queue
       </a>
       <a href="{% url 'setlist_list' %}" class="sidebar-nav-item{% if nav_active == 'setlists' %} active{% endif %}">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -97,31 +133,18 @@
         </svg>
         Setlists
       </a>
-      <a href="{% url 'calendar' %}" class="sidebar-nav-item{% if nav_active == 'calendar' %} active{% endif %}">
+      <a href="{% url 'wizard_start' %}" class="sidebar-nav-item{% if nav_active == 'song_wizard' %} active{% endif %}">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
+          <circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>
         </svg>
-        Calendar
+        Song Wizard
       </a>
-      {% if can_view_booking %}
-      <a href="{% url 'booking:overview' %}" class="sidebar-nav-item{% if nav_active == 'booking' %} active{% endif %}">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 5V3h8v2M3 11h18M10 11v3h4v-3"/></svg>
-        Booking
+      <a href="{% url 'group_songs' %}" class="sidebar-nav-item{% if nav_active == 'songs' %} active{% endif %}">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path d="M2 5h5M4.5 2.5v5"/></svg>
+        Songs
       </a>
-      {% endif %}
-      <a href="{% url 'queue_list' %}" class="sidebar-nav-item{% if nav_active == 'queue' %} active{% endif %}">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
-          <polyline points="3 6 4 7 6 5"/><polyline points="3 12 4 13 6 11"/><polyline points="3 18 4 19 6 17"/>
-        </svg>
-        Queue
-      </a>
-      <a href="{% url 'lyrics_home' %}" class="sidebar-nav-item{% if nav_active == 'lyrics' %} active{% endif %}">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 5h16"/><path d="M4 12h10"/><path d="M4 19h16"/>
-        </svg>
-        Lyrics
-      </a>
+    </nav>
+    <div class="sidebar-footer">
       <a href="{% url 'attributions' %}" class="sidebar-nav-item{% if nav_active == 'attributions' %} active{% endif %}">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>
@@ -137,8 +160,6 @@
         Settings
       </a>
       {% endif %}
-    </nav>
-    <div class="sidebar-footer">
       <a href="{% url 'logout' %}" class="sidebar-nav-item sidebar-signout">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
@@ -208,6 +229,15 @@
       toggle.addEventListener('click', open);
       close.addEventListener('click', shut);
       overlay.addEventListener('click', shut);
+      var bookingToggle = document.getElementById('booking-subnav-toggle');
+      var bookingSubnav = document.getElementById('booking-subnav');
+      if (bookingToggle && bookingSubnav) {
+        bookingToggle.addEventListener('click', function() {
+          var expanded = bookingSubnav.hidden;
+          bookingSubnav.hidden = !expanded;
+          bookingToggle.setAttribute('aria-expanded', String(expanded));
+        });
+      }
     })();
   </script>
   <script>

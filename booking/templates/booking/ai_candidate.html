@@ -1,0 +1,61 @@
+{% extends "player/base.html" %}
+{% block title %}{{ candidate.title }} – Booking Review{% endblock %}
+{% block content %}
+<div class="wiz-content feature-content">
+  <h1 class="page-title">{{ candidate.title }}</h1>
+  <p>{{ candidate.run.get_kind_display }} · {{ candidate.status|capfirst }}</p>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if proposal.kind != 'opportunity' %}{% if proposal.city or proposal.genres %}<p>{{ proposal.city }}{% if proposal.city and proposal.genres %} · {% endif %}{{ proposal.genres }}</p>{% endif %}{% endif %}
+  {% if proposal.website %}<p><a href="{{ proposal.website }}" rel="noopener noreferrer">Suggested website</a></p>{% endif %}
+  {% if proposal.tags %}<p>Tags · {{ proposal.tags }}</p>{% endif %}
+  {% if proposal.notes %}<p>{{ proposal.notes }}</p>{% endif %}
+  {% if proposal.event_year %}<p>Event year {{ proposal.event_year }}{% if proposal.event_date %} · Event date {{ proposal.event_date }}{% endif %}</p>{% endif %}
+  {% if proposal.application_open_date %}<p>Proposed application opening {{ proposal.application_open_date }}</p>{% endif %}
+  {% if proposal.deadline %}<p>Proposed deadline {{ proposal.deadline }}</p>{% endif %}
+  {% if proposal.application_url %}<p><a href="{{ proposal.application_url }}" rel="noopener noreferrer">Application form</a></p>{% endif %}
+  {% if proposal.deadline_excerpt %}<blockquote>{{ proposal.deadline_excerpt }}</blockquote>{% endif %}
+  {% if proposal.deadline_source %}<p><a href="{{ proposal.deadline_source }}" rel="noopener noreferrer">Application dates source</a></p>{% endif %}
+  {% if proposal.expected_fee %}<p>Published performer fee · ${{ proposal.expected_fee }} USD</p><blockquote>{{ proposal.fee_evidence }}</blockquote>{% endif %}
+  {% if proposal.fee_source_url %}<p><a href="{{ proposal.fee_source_url }}" rel="noopener noreferrer">Performer fee source</a></p>{% endif %}
+  {% if proposal.locations %}
+  <h2>Locations</h2>
+  <ul>{% for location in proposal.locations %}
+    <li>{% include "booking/ai_location_details.html" %}</li>
+  {% endfor %}</ul>
+  {% endif %}
+  {% if suggested_contacts %}
+  <h2>Contacts</h2>
+  <ul>{% for contact in suggested_contacts %}
+    <li><strong>{{ contact.name }}</strong>{% if contact.email %} · {{ contact.email }}{% endif %}{% if contact.phone %} · {{ contact.phone }}{% endif %}{% if contact.website %} · <a href="{{ contact.website }}" rel="noopener noreferrer">Website</a>{% endif %}
+      {% if contact.tags %}<p>Tags · {{ contact.tags }}</p>{% endif %}
+      {% if contact.notes %}<p>{{ contact.notes }}</p>{% endif %}
+      {% if contact.quote %}<blockquote>{{ contact.quote }}</blockquote>{% endif %}
+      {% if contact.source_url %}<p><a href="{{ contact.source_url }}" rel="noopener noreferrer">Contact evidence source</a></p>{% endif %}
+    </li>
+  {% endfor %}</ul>
+  {% endif %}
+  <h2>Source evidence</h2>
+  {% if candidate.source_type == 'ai_search' %}<p><a href="{{ candidate.source_ref }}" rel="noopener noreferrer">Open web source</a></p>{% endif %}
+  <blockquote class="feature-prewrap">{{ candidate.excerpt }}</blockquote>
+  {% if candidate.status == 'pending' %}
+  <p>Confirm after checking the evidence and linked records{% if proposal.deadline or proposal.application_open_date %}, including the application dates for this event year{% endif %}.</p>
+  <form method="post" class="wiz-form">
+    {% csrf_token %}
+    {% if proposal.kind == 'opportunity' %}
+    {% if not proposal.event_date %}<label>Event date <input type="date" name="event_date" class="form-input" required></label>{% endif %}
+    <details{% if error %} open{% endif %}>
+      <summary>Assign a booking contact to an unassigned location</summary>
+      <label>Existing contact <select name="contact_id" class="form-input"><option value="">Use suggested or linked contact</option>{% for contact in contacts %}<option value="{{ contact.pk }}">{{ contact.name }}{% if contact.email %} · {{ contact.email }}{% endif %}</option>{% endfor %}</select></label>
+      <label>New contact name <input class="form-input" name="contact_name" maxlength="200"></label>
+      <label>New contact email <input class="form-input" name="contact_email" type="email" maxlength="254"></label>
+    </details>
+    {% endif %}
+    <div class="feature-actions">
+    <button name="action" value="accept" class="btn btn-add">Confirm{% if proposal.locations or proposal.contact %} and save linked records{% endif %}</button>
+    <button name="action" value="reject" class="btn btn-secondary" formnovalidate>Reject</button>
+    </div>
+  </form>
+  {% endif %}
+  <p><a href="{% url 'booking:research' %}">Back to Review</a></p>
+</div>
+{% endblock %}

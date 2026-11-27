@@ -10,12 +10,18 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 from calendar_integrations.services.google import NoRedirect, ProviderError
-from booking.models import BookingProviderGate, BookingProviderRequest, BookingCandidate
+from bandmate.credential_vault import unseal
+from booking.models import BookingProviderCredential, BookingProviderGate, BookingProviderRequest, BookingCandidate
 from .imports import live_run
 from .records import digest, canonical_url, SuppressionIndex, lock_band
 
 
-def configured(provider):
+def configured(provider, group=None):
+    credential = BookingProviderCredential.objects.filter(group=group, provider=provider).first() if group else None
+    if credential is not None:
+        if not credential.key_ciphertext or not credential.daily_limit:
+            raise ProviderError('provider_not_configured')
+        return credential
     if provider == 'brave':
         enabled = settings.BOOKING_SEARCH_PROVIDER == 'brave' and settings.BOOKING_BRAVE_KEY
     else:
@@ -25,15 +31,18 @@ def configured(provider):
 
 
 @transaction.atomic
-def claim_request(job, provider):
-    configured(provider)
+def claim_request(job, provider, credential):
     gate, _ = BookingProviderGate.objects.get_or_create(provider=provider)
     BookingProviderGate.objects.filter(pk=gate.pk).update(last_started_at=F('last_started_at'))
     gate.refresh_from_db()
-    live_run(job)
+    run = live_run(job)
+    if (credential.generation if credential else 0) != run.scope.get('provider_generation', 0):
+        raise ProviderError('provider_settings_changed')
     now = timezone.now()
     rows = BookingProviderRequest.objects.filter(provider=provider, created_at__gte=now.replace(hour=0, minute=0, second=0, microsecond=0))
-    if rows.count() >= settings.BOOKING_PROVIDER_DAILY_LIMIT or rows.filter(group=job.group).count() >= settings.BOOKING_PROVIDER_BAND_DAILY_LIMIT:
+    band_limit = credential.daily_limit if credential else settings.BOOKING_PROVIDER_BAND_DAILY_LIMIT
+    if rows.filter(group=job.group).count() >= band_limit or (
+            not credential and rows.count() >= settings.BOOKING_PROVIDER_DAILY_LIMIT):
         raise ProviderError('provider_daily_quota')
     if gate.last_started_at and now - gate.last_started_at < timedelta(seconds=settings.BOOKING_PROVIDER_MIN_INTERVAL):
         raise ProviderError('provider_rate_limited', 429)
@@ -62,11 +71,15 @@ def provider_json(url, *, headers=None):
 
 
 class BraveSearch:
+    def __init__(self, key=None):
+        self.key = key
+
     def search(self, query, *, limit=10):
-        configured('brave')
+        if self.key is None:
+            configured('brave')
         data = provider_json('https://api.search.brave.com/res/v1/web/search?' + parse.urlencode({
             'q': query, 'count': min(10, limit), 'text_decorations': 'false', 'safesearch': 'moderate'}),
-            headers={'X-Subscription-Token': settings.BOOKING_BRAVE_KEY})
+            headers={'X-Subscription-Token': self.key if self.key is not None else settings.BOOKING_BRAVE_KEY})
         rows = data.get('web', {}).get('results', [])
         if not isinstance(rows, list):
             raise ProviderError('invalid_search_results')
@@ -87,10 +100,15 @@ class BraveSearch:
 
 
 class OpenCageGeocoder:
+    def __init__(self, key=None):
+        self.key = key
+
     def locate(self, place):
-        configured('opencage')
+        if self.key is None:
+            configured('opencage')
         data = provider_json('https://api.opencagedata.com/geocode/v1/json?' + parse.urlencode({
-            'q': place, 'key': settings.BOOKING_OPENCAGE_KEY, 'limit': 5, 'no_annotations': 1, 'no_record': 1}))
+            'q': place, 'key': self.key if self.key is not None else settings.BOOKING_OPENCAGE_KEY,
+            'limit': 5, 'no_annotations': 1, 'no_record': 1}))
         if data.get('status', {}).get('code') != 200 or not isinstance(data.get('results'), list):
             raise ProviderError('invalid_geocode_results')
         rows = []
@@ -110,20 +128,30 @@ class OpenCageGeocoder:
 def research_public(job):
     run = live_run(job)
     provider = 'brave' if job.kind == 'web_search' else 'opencage'
-    attempt = claim_request(job, provider)
+    credential = configured(provider, job.group)
+    key = unseal(job.group_id, 'booking-provider-' + provider, credential.key_ciphertext) if credential else None
+    attempt = claim_request(job, provider, credential)
     try:
         # Recheck after quota claim, immediately before transmission.
         run = live_run(job)
         if job.kind == 'geocode' and run.scope.get('venue_id'):
-            from booking.models import BookingVenue
-            venue = BookingVenue.objects.filter(group=job.group, pk=run.scope['venue_id'],
+            from booking.models import BookingLocation
+            venue = BookingLocation.objects.filter(group=job.group, pk=run.scope['venue_id'],
                 revision=run.scope['venue_revision'], is_archived=False).first()
             if not venue or SuppressionIndex(job.group).blocked(venue, sending=True):
                 raise ProviderError('location_changed_or_suppressed')
-        rows = BraveSearch().search(run.scope['query'], limit=run.scope['limit']) if provider == 'brave' else OpenCageGeocoder().locate(run.scope['query'])
+        current = configured(provider, job.group)
+        if (current.generation if current else 0) != (credential.generation if credential else 0):
+            raise ProviderError('provider_settings_changed')
+        rows = BraveSearch(key).search(run.scope['query'], limit=run.scope['limit']) if provider == 'brave' else OpenCageGeocoder(key).locate(run.scope['query'])
         with transaction.atomic():
             lock_band(job.group)
             run = live_run(job)
+            if run.scope.get('auto_apply'):
+                from .coordinates import apply_coordinates
+                apply_coordinates(job, run, rows)
+                attempt.result = 'succeeded'
+                return True
             index = SuppressionIndex(job.group)
             for row in rows:
                 if provider == 'brave':

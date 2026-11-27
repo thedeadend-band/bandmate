@@ -1,0 +1,33 @@
+{% extends "player/base.html" %}
+{% block title %}{{ gig.name }} – Gigs{% endblock %}
+{% block content %}
+<a class="back-link" href="{% url 'gig_list' %}">Back to Gigs</a>
+<div class="section-header">
+  <h1 class="page-title">{{ gig.name }}</h1>
+  {% if not gig.cancelled_at %}<a class="btn btn-secondary" href="{% url 'gig_edit' gig.pk %}">Edit gig</a>{% endif %}
+</div>
+{% for message in messages %}<p class="error-message" role="alert">{{ message }}</p>{% endfor %}
+<p>{{ gig.event_date|default:"Date pending" }} · {% if gig.cancelled_at %}<strong>CANCELLED</strong>{% else %}Confirmed{% endif %}</p>
+{% if gig.venue %}<p>Location · {% if can_view_booking %}<a href="{% url 'booking:location_detail' gig.venue_id %}">{{ gig.venue.name }}</a>{% else %}{{ gig.venue.name }}{% endif %}</p>{% endif %}
+{% if gig.contact %}<p>Contact · {% if can_view_booking %}<a href="{% url 'booking:contact_detail' gig.contact_id %}">{{ gig.contact.name }}</a>{% else %}{{ gig.contact.name }}{% endif %}</p>{% endif %}
+{% if gig.notes %}<div class="feature-prewrap">{{ gig.notes }}</div>{% endif %}
+{% if gig.expected_fee != None %}<p>Expected fee · {{ gig.expected_fee }} · {{ gig.fee_evidence }}</p>{% endif %}
+{% if gig.opportunity_id and can_view_booking %}
+<p><a href="{% url 'booking:record_detail' 'opportunities' gig.opportunity_id %}">View opportunity</a> · <a href="{% url 'booking:gig' gig.opportunity_id %}">Rehearsals and preparation</a></p>
+{% endif %}
+<h2>Calendar</h2>
+{% for publication in publications %}
+<p>{% if publication.local_calendar %}{{ publication.local_calendar.name }}{% else %}{{ publication.google_calendar.name }}{% endif %} · <a href="{% url 'calendar_events:operation' publication.operation_id %}">{{ publication.operation.get_status_display|capfirst }}</a></p>
+{% empty %}<p>No calendar linked.</p>{% endfor %}
+<h2>Setlists</h2>
+{% for setlist in setlists %}<p><a href="{% url 'setlist_player' setlist.pk %}">{{ setlist.name }}</a></p>
+{% empty %}<p>No setlist linked.</p>{% endfor %}
+{% if not gig.cancelled_at %}
+<p><a class="btn btn-secondary" href="{% url 'setlist_create' %}?gig={{ gig.pk }}">Create setlist</a></p>
+<form method="post" action="{% url 'gig_cancel' gig.pk %}" class="wiz-form">
+  {% csrf_token %}
+  <label class="checkbox-label"><input type="checkbox" name="confirm" value="yes" required> Mark this gig as cancelled</label>
+  <button type="submit" class="btn btn-danger">Cancel gig</button>
+</form>
+{% endif %}
+{% endblock %}

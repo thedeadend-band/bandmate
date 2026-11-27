@@ -1,0 +1,490 @@
+import base64
+import json
+import tempfile
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from cryptography.fernet import Fernet
+from django.contrib.auth.models import User
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from bandmate.credential_vault import seal
+from player.models import Group, GroupMembership
+from .models import (BookingAICycle, BookingAISchedule, BookingAIUsage, BookingArtistReference, BookingBudgetReservation, BookingCandidate, BookingContact,
+    BookingContactLocation, BookingEvidence, BookingGmailConnection, BookingJob, BookingLocation, BookingOpenAICredential,
+    BookingOpportunity, BookingResearchRun, BookingSettings)
+from .services.connections import GMAIL_READ_SCOPE
+from .services.geography import places_within_radius
+from .services.jobs import process_batch
+from .services.research_jobs import confirm_preview, enqueue_due, new_preview
+
+
+SOURCE = 'https://festival.example/apply'
+LOCATION = {'name': 'River Concerts', 'city': 'Portland', 'location_type': 'concert_series'}
+CONTACT = {'name': 'River Booking', 'email': 'booking@festival.example'}
+
+
+@override_settings(BOOKING_OPENAI_MODELS=('test-model',),
+    BOOKING_AI_PRICING={'test-model': {'input': '1', 'output': '2', 'version': 'test'}})
+class ManualAIResearchTests(TestCase):
+    def setUp(self):
+        self.group = Group.objects.create(name='Local Band')
+        self.user = User.objects.create_user('member')
+        GroupMembership.objects.create(group=self.group, user=self.user)
+        self.config = BookingSettings.objects.create(group=self.group, enabled=True, ai_enabled=True, ai_model='test-model',
+            search_center='Portland, OR', genres='Rock', monthly_budget_usd=10, daily_request_limit=10, max_output_tokens=2048)
+        self.client.force_login(self.user)
+        session = self.client.session
+        session['active_group_id'] = self.group.pk
+        session.save()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / 'key'
+        path.write_bytes(Fernet.generate_key())
+        path.chmod(0o600)
+        setting = override_settings(BANDMATE_SECRET_KEY_FILE=str(path))
+        setting.enable()
+        self.addCleanup(setting.disable)
+        BookingOpenAICredential.objects.create(group=self.group,
+            key_ciphertext=seal(self.group.pk, 'booking-openai', 'fake-key'), fingerprint='test',
+            test_status='succeeded', available_models=['test-model'])
+
+    def start(self, kind):
+        page = self.client.post(reverse('booking:research_preview', args=[kind]))
+        self.assertEqual(page.status_code, 302)
+        run = BookingResearchRun.objects.get(kind=kind, status='preview')
+        self.assertContains(self.client.get(page.url), 'Approve and queue research')
+        self.assertFalse(BookingJob.objects.filter(kind=kind).exists())
+        self.assertEqual(self.client.post(reverse('booking:research_confirm', args=[run.pk]),
+            {'consent': 'analyze_evidence'}).status_code, 302)
+        return run
+
+    def response(self, rows, web=True):
+        output = [{'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps({'results': rows})}]}]
+        if web:
+            output.insert(0, {'type': 'web_search_call', 'action': {'sources': [{'url': SOURCE}]}})
+        return [{'input_tokens': 200}, {'status': 'completed', 'output': output,
+            'usage': {'input_tokens': 500, 'output_tokens': 300}}]
+
+    def confirm(self, candidate):
+        date_data = {'event_date': '2027-06-12'} if candidate.proposed.get('kind') == 'opportunity' else {}
+        return self.client.post(reverse('booking:candidate', args=[candidate.pk]), {'action': 'accept', **date_data})
+
+    def test_all_jobs_are_available_to_band_members(self):
+        review = self.client.get(reverse('booking:research'))
+        self.assertNotContains(review, 'aria-label="AI jobs"')
+        self.assertNotContains(review, 'aria-label="Recent runs"')
+        self.assertNotContains(review, 'aria-label="Scheduled sources"')
+        self.assertContains(review, reverse('booking:jobs'))
+        page = self.client.get(reverse('booking:jobs'))
+        self.assertContains(page, 'Booking · Jobs')
+        self.assertContains(page, 'Manual Runs')
+        self.assertContains(page, '<th>Start</th><th>Job</th>', html=True)
+        self.assertContains(page, 'Automated Runs')
+        self.assertLess(page.content.index(b'Automated Runs'), page.content.index(b'aria-label="Recent runs"'))
+        self.assertContains(page, 'aria-label="Recent runs"')
+        for label in ['Peer Search', 'Gmail Search', 'Location Search', 'Opportunity Search', 'URL Search']:
+            self.assertContains(page, f'aria-label="Start {label}"')
+        for label in ['peers', 'locations', 'opportunities']:
+            self.assertContains(page, f'Target {label}')
+        self.assertContains(page, 'aria-label="AI jobs"')
+        self.assertNotContains(page, 'Import targeted Gmail history')
+        self.assertNotContains(page, 'Research a public URL')
+        self.assertNotContains(page, 'Start Contact Search')
+        self.assertRedirects(self.client.get(reverse('booking:research_preview', args=['ai_peers'])), reverse('booking:jobs'))
+        self.assertEqual(self.client.post(reverse('booking:research_preview', args=['ai_contacts'])).status_code, 404)
+
+    def test_automation_requires_admin_and_runs_in_order_with_equal_caps(self):
+        url = reverse('booking:jobs')
+        form = {'enabled': 'on', 'budget_usd': '0.45', 'interval_days': 7}
+        self.assertEqual(self.client.post(url, form).status_code, 404)
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+        self.assertContains(self.client.post(url, {**form, 'budget_usd': '0.01'}), 'Allow enough')
+        self.assertRedirects(self.client.post(url, form), url)
+        schedule = BookingAISchedule.objects.get(group=self.group)
+        caps = []
+        for kind in ('ai_peers', 'ai_locations', 'ai_opportunities'):
+            self.assertEqual(enqueue_due(), 1)
+            self.assertEqual(enqueue_due(), 0)
+            cycle = BookingAICycle.objects.get(schedule=schedule)
+            self.assertEqual(cycle.current_run.kind, kind)
+            caps.append(Decimal(cycle.current_run.scope['total_maximum_usd']))
+            with patch('booking.services.ai_research.http_json', side_effect=self.response([]) * 2):
+                process_batch(review_ai=True)
+                process_batch(review_ai=True)
+        self.assertEqual(enqueue_due(), 0)
+        cycle.refresh_from_db()
+        self.assertEqual(cycle.status, 'succeeded')
+        self.assertEqual(len(set(caps)), 1)
+        self.assertLessEqual(sum(caps), schedule.budget_usd)
+
+    def test_disabling_automation_preserves_schedule_fields(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+        next_due = timezone.now() + timedelta(days=1)
+        schedule = BookingAISchedule.objects.create(group=self.group, actor=self.user,
+            enabled=True, interval_days=30, budget_usd=Decimal('3.25'), next_due=next_due)
+        url = reverse('booking:jobs')
+        self.assertFalse(self.client.get(url).context['automation_form'].fields['budget_usd'].disabled)
+        self.assertRedirects(self.client.post(url, {}), url)
+        schedule.refresh_from_db()
+        self.assertFalse(schedule.enabled)
+        self.assertEqual((schedule.interval_days, schedule.budget_usd, schedule.next_due),
+            (30, Decimal('3.25'), next_due))
+        form = self.client.get(url).context['automation_form']
+        for name in ('interval_days', 'next_due', 'budget_usd'):
+            self.assertIn(' disabled', str(form[name]))
+
+    def test_automation_saves_browser_local_time_and_rejects_past_times(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+        url = reverse('booking:jobs')
+        pacific = ZoneInfo('America/Los_Angeles')
+        now = timezone.now().astimezone(pacific).replace(second=0, microsecond=0)
+        future = now + timedelta(days=2)
+        form = {'enabled': 'on', 'budget_usd': '0.45', 'interval_days': 7,
+            'browser_timezone': pacific.key, 'next_due': future.strftime('%Y-%m-%dT%H:%M')}
+        self.assertRedirects(self.client.post(url, form), url)
+        schedule = BookingAISchedule.objects.get(group=self.group)
+        self.assertEqual(schedule.next_due, future)
+        self.assertContains(self.client.get(url), 'data-scheduled-time')
+
+        past = now - timedelta(days=2)
+        response = self.client.post(url, {**form, 'next_due': past.strftime('%Y-%m-%dT%H:%M')})
+        self.assertFormError(response.context['automation_form'], 'next_due', 'Choose a future date and time.')
+        schedule.refresh_from_db()
+        self.assertEqual(schedule.next_due, future)
+
+    def test_previous_public_results_feed_not_clause_and_are_deduplicated(self):
+        run = new_preview(self.group, self.user, 'ai_peers', {})
+        confirm_preview(self.group, self.user, run.pk)
+        row = {'kind': 'peer', 'name': 'Existing Act', 'source_url': SOURCE, 'quote': 'Playing live.'}
+        with patch('booking.services.ai_research.http_json', side_effect=self.response([row])):
+            process_batch()
+        followup = new_preview(self.group, self.user, 'ai_peers', {})
+        confirm_preview(self.group, self.user, followup.pk)
+        with patch('booking.services.ai_research.http_json',
+                   side_effect=self.response([row, {**row, 'name': 'New Act'}])) as http:
+            process_batch()
+        body = http.call_args.kwargs['body']
+        self.assertIn('NOT clause', body['instructions'])
+        self.assertEqual(json.loads(body['input'])['exclude_previous_results'], [{'name': 'Existing Act'}])
+        self.assertEqual(list(followup.bookingcandidate_set.values_list('title', flat=True)), ['New Act'])
+
+    def test_email_retention_controls_are_linked_from_preferences(self):
+        retention_url = reverse('booking:email_retention')
+        review = self.client.get(reverse('booking:research'))
+        self.assertNotContains(review, 'Imported email retention')
+        self.assertNotContains(review, 'Remove all imported email data')
+        self.assertNotContains(review, retention_url)
+        preferences = self.client.get(reverse('booking:preferences'))
+        self.assertContains(preferences, retention_url)
+        self.assertContains(preferences, 'Search Information')
+        self.assertContains(self.client.get(reverse('booking:settings')), 'Booking · Search Information')
+        retention = self.client.get(retention_url)
+        self.assertContains(retention, 'Booking · Imported email retention')
+        self.assertContains(retention, 'Remove all imported email data')
+        self.assertContains(retention, reverse('booking:export_mail'))
+
+    def test_url_search_reviews_four_record_types_from_the_approved_page(self):
+        self.config.search_center = ''
+        self.config.save()
+        url = reverse('booking:research_preview', args=['ai_url'])
+        self.assertContains(self.client.get(url), 'Public page URL')
+        quote = 'Rock Trio plays River Concerts in Portland. River Booking accepts applications for the 2027 season.'
+        rows = [
+            {'kind': 'peer', 'name': 'Rock Trio'},
+            {'kind': 'location', 'locations': [LOCATION]},
+            {'kind': 'contact', 'contact': {'name': CONTACT['name']}, 'locations': [LOCATION]},
+            {'kind': 'opportunity', 'name': '2027 applications', 'locations': [LOCATION], 'event_year': '2027',
+             'application_url': 'https://festival.example/form'},
+        ]
+        for row in rows:
+            row.update(quote=quote, source_url='https://unrelated.example')
+        with (patch('booking.services.ai_research.fetch_source', return_value=(SOURCE, 'text/html',
+                  f'<p>{quote}</p><a href="/form">Apply</a>')) as fetch,
+              patch('booking.services.ai_research.http_json', side_effect=self.response(rows, web=False)) as http):
+            response = self.client.post(url, {'url': SOURCE})
+            self.assertEqual(response.status_code, 302)
+            self.assertContains(self.client.get(response.url), SOURCE)
+            fetch.assert_not_called()
+            http.assert_not_called()
+            run = BookingResearchRun.objects.get(kind='ai_url')
+            self.client.post(reverse('booking:research_confirm', args=[run.pk]), {'consent': 'analyze_evidence'})
+            process_batch(review_ai=True)
+        self.assertEqual(fetch.call_args.args[1], SOURCE)
+        self.assertNotIn('tools', http.call_args.kwargs['body'])
+        self.assertIn(quote, http.call_args.kwargs['body']['input'])
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'succeeded', run.last_error_code)
+        self.assertEqual(set(run.bookingcandidate_set.values_list('source_ref', flat=True)), {SOURCE})
+        self.assertEqual({row['kind'] for row in run.bookingcandidate_set.values_list('proposed', flat=True)},
+            {'peer', 'location', 'contact', 'opportunity'})
+
+    def test_second_approval_cannot_queue_same_category(self):
+        self.start('ai_peers')
+        page = self.client.post(reverse('booking:research_preview', args=['ai_peers']))
+        self.assertEqual(page.status_code, 302)
+        duplicate = BookingResearchRun.objects.get(kind='ai_peers', status='preview')
+        response = self.client.post(reverse('booking:research_confirm', args=[duplicate.pk]),
+            {'consent': 'analyze_evidence'})
+        self.assertContains(response, 'research_already_running', status_code=400)
+        self.assertEqual(BookingJob.objects.filter(kind='ai_peers').count(), 1)
+
+    def test_result_target_batches_and_reports_per_location_cost(self):
+        target_url = reverse('booking:research_preview', args=['ai_locations'])
+        self.assertContains(self.client.post(target_url, {'target': 25}), 'Enter a result target', status_code=400)
+        response = self.client.post(target_url, {'target': 5})
+        self.assertContains(self.client.get(response.url), 'Estimated cost per location at the target')
+        run = BookingResearchRun.objects.get(kind='ai_locations')
+        self.assertEqual(run.scope['request_limit'], 3)
+        self.client.post(reverse('booking:research_confirm', args=[run.pk]), {'consent': 'analyze_evidence'})
+
+        def row(name, email=''):
+            return {'kind': 'location', 'source_url': SOURCE, 'quote': 'Live music this summer.',
+                'contact': {'name': 'Booking', 'email': email},
+                'locations': [{**LOCATION, 'name': name}]}
+
+        first = [row('First', 'one@example.org'), row('Second')]
+        second = [row('First', 'two@example.org'), row('Third'), row('Fourth'), row('Fifth')]
+        with patch('booking.services.ai_research.http_json',
+                side_effect=self.response(first) + self.response(second)) as http:
+            process_batch(review_ai=True)
+            process_batch(review_ai=True)
+            process_batch(review_ai=True)
+        self.assertEqual(http.call_count, 4)
+        self.assertEqual(json.loads(http.call_args.kwargs['body']['input'])['already_found'], ['First', 'Second'])
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.processed), ('succeeded', 5))
+        self.assertEqual(run.bookingcandidate_set.filter(title='First').count(), 1)
+        self.assertContains(self.client.get(response.url), 'Estimated cost per location found')
+
+    def test_legacy_contact_search_results_remain_reviewable(self):
+        run = new_preview(self.group, self.user, 'ai_contacts', {})
+        confirm_preview(self.group, self.user, run.pk)
+        row = {'kind': 'contact', 'source_url': SOURCE, 'quote': 'Booking inquiries contact River Booking.',
+            'contact': CONTACT, 'locations': [LOCATION]}
+        unnamed_channel = {**row, 'contact': {'name': 'No channel'}}
+        with patch('booking.services.ai_research.http_json', side_effect=self.response([row, unnamed_channel])):
+            process_batch(review_ai=True)
+        self.assertEqual(self.confirm(run.bookingcandidate_set.get()).status_code, 302)
+        self.assertEqual(BookingContact.objects.get().email, CONTACT['email'])
+
+    def test_location_search_fills_fields_and_contacts_without_overwriting_saved_data(self):
+        existing = BookingLocation.objects.create(group=self.group, name=LOCATION['name'], city='Portland',
+            notes='My existing note', location_type='concert_series')
+        related = BookingContact.objects.create(group=self.group, **CONTACT)
+        previous = BookingLocation.objects.create(group=self.group, name='Previous location')
+        BookingContactLocation.objects.create(group=self.group, contact=related, location=previous)
+        run = self.start('ai_locations')
+        location = {**LOCATION, 'address': '100 River Ave', 'state': 'OR', 'website': SOURCE,
+            'latitude': '45.523012', 'longitude': '-122.658012', 'tags': 'outdoors, summer',
+            'notes': 'Outdoor concert series.', 'location_evidence': '100 River Ave at 45.523012, -122.658012',
+            'location_source_url': SOURCE}
+        row = {'kind': 'location', 'source_url': SOURCE, 'quote': 'The series features live music.',
+            'locations': [location], 'contacts': [{**CONTACT, 'phone': '503-555-0110', 'website': SOURCE,
+                'tags': 'booking office', 'notes': 'Handles performer scheduling.', 'source_url': SOURCE,
+                'quote': 'For performer scheduling call River Booking at 503-555-0110.'},
+                {'name': 'Festival Programming', 'email': 'programming@festival.example'}]}
+        unsupported = {**row, 'locations': [{**location, 'name': 'Unverified Coordinates',
+            'longitude': '-123.10'}], 'contacts': []}
+        with patch('booking.services.ai_research.http_json', side_effect=self.response([row, unsupported])):
+            process_batch(review_ai=True)
+        candidate = run.bookingcandidate_set.get(title=LOCATION['name'])
+        invalid = run.bookingcandidate_set.get(title='Unverified Coordinates')
+        self.assertNotIn('latitude', invalid.proposed['locations'][0])
+        self.assertNotIn('longitude', invalid.proposed['locations'][0])
+        page = self.client.get(reverse('booking:candidate', args=[candidate.pk]))
+        self.assertContains(page, '45.523012, -122.658012')
+        self.assertNotContains(page, 'Festival Programming')
+        self.assertContains(page, 'Handles performer scheduling.')
+        self.assertEqual(self.confirm(candidate).status_code, 302)
+        existing.refresh_from_db()
+        related.refresh_from_db()
+        self.assertEqual((existing.address, existing.state, existing.website, existing.notes),
+            ('100 River Ave', 'OR', SOURCE, 'My existing note'))
+        self.assertEqual(str(existing.longitude), '-122.658012')
+        self.assertEqual(existing.tags, 'outdoors, summer')
+        self.assertEqual(related.phone, '503-555-0110')
+        self.assertEqual(related.tags, 'booking office')
+        self.assertEqual(set(related.locations.values_list('pk', flat=True)), {previous.pk, existing.pk})
+        self.assertEqual(existing.contacts.count(), 1)
+        self.assertTrue(BookingEvidence.objects.filter(record_identity=existing.identity, field_name='location', source_ref=SOURCE).exists())
+
+    def test_opportunity_search_preserves_published_fee(self):
+        run = self.start('ai_opportunities')
+        row = {'kind': 'opportunity', 'name': 'River stage applications', 'city': 'Portland', 'category': 'outdoors',
+            'source_url': SOURCE, 'quote': '2027 applications for the River stage.', 'event_year': '2027',
+            'application_url': SOURCE, 'expected_fee_usd': '1500', 'fee_evidence': 'Performers receive $1,500 USD.',
+            'fee_source_url': SOURCE, 'locations': [LOCATION], 'series': [{**LOCATION, 'name': 'Summer music'}],
+            'contacts': [CONTACT], 'tags': 'summer', 'notes': 'Shows are outdoors.'}
+        with patch('booking.services.ai_research.http_json', side_effect=self.response([row])):
+            process_batch(review_ai=True)
+        self.assertEqual(self.confirm(run.bookingcandidate_set.get()).status_code, 302)
+        opportunity = BookingOpportunity.objects.get()
+        self.assertEqual(opportunity.venue.name, LOCATION['name'])
+        self.assertEqual(str(opportunity.expected_fee), '1500.00')
+        self.assertEqual(opportunity.event_date.isoformat(), '2027-06-12')
+
+    def test_web_jobs_use_sources_and_promote_each_record_type(self):
+        rows = [
+            ('ai_peers', {'kind': 'peer', 'name': 'Rock Trio', 'city': 'Portland'}),
+            ('ai_locations', {'kind': 'location', 'locations': [LOCATION], 'contact': CONTACT}),
+            ('ai_opportunities', {'kind': 'opportunity', 'name': 'Open stage applications', 'city': 'Portland',
+                'locations': [LOCATION], 'contact': CONTACT, 'event_year': '2027', 'deadline': '2027-04-30',
+                'application_url': SOURCE}),
+        ]
+        for job, row in rows:
+            run = self.start(job)
+            row.update(source_url=SOURCE, quote='Applications for the 2027 event close April 30, 2027.')
+            with patch('booking.services.ai_research.http_json',
+                    side_effect=self.response([row, {**row, 'source_url': 'https://invented.example'}])) as http:
+                process_batch(review_ai=True)
+            run.refresh_from_db()
+            self.assertEqual(run.status, 'succeeded', run.last_error_code)
+            self.assertEqual(http.call_args.kwargs['body']['tools'], [{'type': 'web_search'}])
+            self.assertFalse(http.call_args.kwargs['body']['store'])
+            candidate = BookingCandidate.objects.get(run=run)
+            self.assertEqual(candidate.status, 'pending')
+            confirmation = self.confirm(candidate)
+            self.assertEqual(confirmation.status_code, 302, confirmation.context['error'] if confirmation.context else None)
+        self.assertEqual(BookingArtistReference.objects.get().name, 'Rock Trio')
+        location, contact, opportunity = BookingLocation.objects.get(), BookingContact.objects.get(), BookingOpportunity.objects.get()
+        self.assertEqual(location.location_type, 'concert_series')
+        self.assertEqual(opportunity.venue, location)
+        self.assertEqual(opportunity.contact, contact)
+        self.assertEqual(opportunity.application_url, SOURCE)
+        self.assertEqual(opportunity.verified_deadline.isoformat(), '2027-04-30')
+        self.assertEqual(list(contact.locations.all()), [location])
+        self.assertEqual(BookingAIUsage.objects.filter(result='completed').count(), 3)
+        hints = json.loads(http.call_args.kwargs['body']['input'])['starting_points']
+        self.assertEqual(hints['Peers'][0]['name'], 'Rock Trio')
+        self.assertNotIn('booking@', json.dumps(hints))
+
+    def test_location_search_targets_event_organizers_and_saves_named_programs(self):
+        run = self.start('ai_locations')
+        rows = [
+            {'kind': 'location', 'source_url': SOURCE, 'quote': 'The organizer presents local bands.',
+             'locations': [{'name': name, 'city': 'Portland', 'location_type': location_type}]}
+            for name, location_type in [
+                ('Neighborhood Porchfest', 'festival'),
+                ('Downtown Arts Walk', 'event'),
+                ('City Summer Concerts', 'concert_series'),
+                ('Music Hall', 'venue'),
+            ]
+        ]
+        with patch('booking.services.ai_research.http_json', side_effect=self.response(rows)) as http:
+            process_batch(review_ai=True)
+        request = http.call_args.kwargs['body']
+        self.assertEqual(request['max_tool_calls'], 2)
+        self.assertIn('porchfests', request['instructions'])
+        self.assertIn('parks department summer concert series', request['instructions'])
+        self.assertIn('at most one permanent venue', request['instructions'])
+        results = {candidate.title: candidate.proposed['locations'][0]['location_type']
+            for candidate in run.bookingcandidate_set.all()}
+        self.assertEqual(results, {row['locations'][0]['name']: row['locations'][0]['location_type'] for row in rows})
+
+    def test_census_radius_includes_nearby_cities_and_respects_exclusions(self):
+        places = places_within_radius(47.252199, -122.459832, 20, 'Lakewood')
+        self.assertEqual(places[0], 'Tacoma, WA')
+        self.assertIn('Kent, WA', places)
+        self.assertIn('Puyallup, WA', places)
+        self.assertNotIn('Lakewood, WA', places)
+        self.assertNotIn('Seattle, WA', places)
+
+    def test_city_search_approves_exact_places_and_resumes_after_daily_limit(self):
+        self.config.search_center = 'Tacoma, WA'
+        self.config.daily_request_limit = 1
+        self.config.save()
+        cities = ['Tacoma, WA', 'Kent, WA']
+        url = reverse('booking:research_preview', args=['ai_locations'])
+        with patch('booking.services.ai_research.places_within_radius', return_value=cities) as places:
+            preview = self.client.post(url, {'city_search': 'yes'})
+        self.assertEqual(places.call_args.args[:2], (47.252199, -122.459832))
+        self.assertEqual(preview.status_code, 302)
+        page = self.client.get(preview.url)
+        self.assertContains(page, '2 places in this run')
+        self.assertContains(page, 'Kent, WA')
+        self.assertFalse(BookingJob.objects.exists())
+        run = BookingResearchRun.objects.get(kind='ai_locations')
+        self.client.post(reverse('booking:research_confirm', args=[run.pk]), {'consent': 'analyze_evidence'})
+
+        def row(name, city):
+            return {'kind': 'location', 'source_url': SOURCE, 'quote': 'Local music on the festival stage.',
+                'locations': [{'name': name, 'city': city, 'state': 'WA', 'location_type': 'festival'}]}
+
+        with patch('booking.services.ai_research.http_json',
+                side_effect=self.response([row('Tacoma Porchfest', 'Tacoma'), row('Other festival', 'Seattle')])) as http:
+            process_batch(review_ai=True)
+            process_batch(review_ai=True)
+        payload = json.loads(http.call_args.kwargs['body']['input'])
+        self.assertEqual(payload['target_city'], 'Tacoma, WA')
+        self.assertTrue(all('Tacoma, WA' in query for query in payload['queries']))
+        self.assertEqual(http.call_count, 2)
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.last_error_code, run.processed), ('queued', 'daily_budget_paused', 1))
+        self.assertGreater(run.job.run_after, timezone.now())
+
+        BookingBudgetReservation.objects.update(day=timezone.now().date() - timedelta(days=1))
+        BookingJob.objects.filter(pk=run.job_id).update(run_after=timezone.now())
+        with patch('booking.services.ai_research.http_json', side_effect=self.response([row('Kent series', 'Kent')])) as http:
+            process_batch(review_ai=True)
+        self.assertEqual(json.loads(http.call_args.kwargs['body']['input'])['target_city'], 'Kent, WA')
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.processed), ('succeeded', 2))
+        self.assertEqual(set(run.bookingcandidate_set.values_list('title', flat=True)), {'Tacoma Porchfest', 'Kent series'})
+
+    def test_confirmation_rolls_back_location_when_opportunity_needs_contact(self):
+        run = self.start('ai_opportunities')
+        row = {'kind': 'opportunity', 'name': 'Open stage applications', 'city': 'Portland', 'locations': [LOCATION],
+            'event_year': '2027', 'application_url': SOURCE, 'source_url': SOURCE, 'quote': '2027 music applications'}
+        with patch('booking.services.ai_research.http_json', side_effect=self.response([row])):
+            process_batch()
+        candidate = BookingCandidate.objects.get(run=run)
+        response = self.confirm(candidate)
+        self.assertContains(response, 'Choose or enter a booking contact')
+        self.assertFalse(BookingLocation.objects.exists())
+        self.assertFalse(BookingOpportunity.objects.exists())
+        self.assertEqual(self.client.post(reverse('booking:candidate', args=[candidate.pk]),
+            {'action': 'accept', 'event_date': '2027-06-12', 'contact_name': CONTACT['name'], 'contact_email': CONTACT['email']}).status_code, 302)
+        self.assertEqual(BookingOpportunity.objects.get().contact.email, CONTACT['email'])
+
+    def test_gmail_uses_mail_text_and_confirms_all_contact_locations(self):
+        BookingGmailConnection.objects.create(group=self.group, is_connected=True, mailbox='band@example.com',
+            granted_scopes=[GMAIL_READ_SCOPE])
+        run = self.start('ai_gmail')
+        body = 'River Booking books River Concerts and North Park in Portland.'
+        encoded = base64.urlsafe_b64encode(body.encode()).decode()
+        message = {'id': 'message-1', 'internalDate': '1715900000000', 'payload': {'mimeType': 'text/plain',
+            'body': {'data': encoded}, 'headers': [{'name': 'From', 'value': CONTACT['email']}]}}
+        rows = [{'kind': 'contact', 'contact': CONTACT, 'quote': body,
+            'locations': [LOCATION, {'name': 'North Park', 'city': 'Portland', 'location_type': 'venue'}]}]
+        with (patch('booking.services.ai_research.GmailReader') as reader,
+              patch('booking.services.ai_research.http_json', side_effect=self.response(rows, web=False)) as http):
+            gmail = reader.return_value
+            gmail.messages.return_value = {'messages': [{'id': 'message-1'}]}
+            gmail.message_text.return_value = message
+            process_batch(review_ai=True)
+            process_batch(review_ai=True)
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'succeeded', run.last_error_code)
+        self.assertEqual(run.processed, 1)
+        self.assertIn(body, http.call_args.kwargs['body']['input'])
+        self.assertNotIn('tools', http.call_args.kwargs['body'])
+        self.assertIn('{in:inbox in:sent}', gmail.messages.call_args.args[0])
+        candidate = BookingCandidate.objects.get(run=run)
+        self.assertFalse(BookingLocation.objects.exists())
+        self.assertEqual(self.confirm(candidate).status_code, 302)
+        self.assertEqual(set(BookingContact.objects.get().locations.values_list('name', flat=True)), {'River Concerts', 'North Park'})
+        self.assertRedirects(self.client.post(reverse('booking:purge_mail'), {'confirm': 'delete_imported_email'}),
+            reverse('booking:email_retention'))
+        candidate.refresh_from_db()
+        self.assertEqual(candidate.status, 'purged')
+        self.assertEqual(candidate.proposed, {})
+        self.assertEqual(BookingLocation.objects.count(), 2)

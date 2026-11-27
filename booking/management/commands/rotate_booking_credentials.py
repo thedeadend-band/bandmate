@@ -1,6 +1,6 @@
 from django.core.management.base import BaseCommand, CommandError
 from bandmate.credential_vault import rotate, VaultUnavailable
-from booking.models import BookingOpenAICredential, BookingGmailConnection, GmailOAuthState
+from booking.models import BookingOpenAICredential, BookingGmailConnection, BookingProviderCredential, GmailOAuthState
 
 
 class Command(BaseCommand):
@@ -10,7 +10,9 @@ class Command(BaseCommand):
         count = 0
         try:
             for model, field in [(BookingOpenAICredential, 'key_ciphertext'),
-                                 (BookingGmailConnection, 'refresh_ciphertext'), (GmailOAuthState, 'verifier_ciphertext')]:
+                                 (BookingProviderCredential, 'key_ciphertext'),
+                                 (BookingGmailConnection, 'refresh_ciphertext'),
+                                 (BookingGmailConnection, 'oauth_secret_ciphertext'), (GmailOAuthState, 'verifier_ciphertext')]:
                 for row in model.objects.exclude(**{field: ''}).iterator():
                     original = getattr(row, field)
                     replacement = rotate(original)

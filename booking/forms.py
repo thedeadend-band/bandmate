@@ -1,5 +1,4 @@
 from django import forms
-from django.conf import settings
 from .models import BookingSettings
 
 
@@ -13,7 +12,7 @@ class BookingProfileForm(forms.ModelForm):
             'genres': forms.TextInput(attrs={'class': 'form-input'}),
             'radius_miles': forms.NumberInput(attrs={'class': 'form-input'}),
         }
-        help_texts = {'search_latitude': 'Optional manually verified center coordinates; no geocoder runs automatically.',
+        help_texts = {'search_latitude': 'Enter known coordinates or leave blank to look them up after saving.',
             'excluded_cities': 'Comma-separated city names. These are flagged in ranking and can be filtered out.',
             'target_years': 'Comma-separated years, such as 2026,2027. Historical editions remain separate.'}
 
@@ -56,14 +55,124 @@ class AIPolicyForm(forms.ModelForm):
         fields = ['ai_enabled', 'ai_model', 'monthly_budget_usd', 'daily_request_limit', 'max_output_tokens']
         labels = {'monthly_budget_usd': 'Monthly estimated cost limit (USD)', 'daily_request_limit': 'Daily request limit (UTC)'}
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, credential=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields['ai_model'].choices = [('', 'Choose a model')] + [(m, m) for m in settings.BOOKING_OPENAI_MODELS]
+        self.key_validated = bool(credential and credential.key_ciphertext and credential.test_status == 'succeeded')
+        from .services.budgets import allowed_models
+        models = [model for model in allowed_models(self.instance)
+            if self.key_validated and model in credential.available_models]
+        self.fields['ai_model'].choices = [('', 'Choose a model')] + [(model, model) for model in models]
+        if not self.is_bound:
+            self.initial['ai_enabled'] = self.key_validated and self.instance.ai_enabled
+        elif not self.data.get('ai_enabled'):
+            for name in ('ai_model', 'monthly_budget_usd', 'daily_request_limit', 'max_output_tokens'):
+                self.fields[name].disabled = True
+            # The old value may no longer be available after rotating a key.
+            self.fields['ai_model'].choices += [(self.instance.ai_model, self.instance.ai_model)]
         for field in self.fields.values():
             field.widget.attrs['class'] = 'form-input'
 
     def clean(self):
         cleaned = super().clean()
+        if cleaned.get('ai_enabled') and not self.key_validated:
+            self.add_error('ai_enabled', 'Validate the saved API key before enabling AI.')
         if cleaned.get('ai_enabled') and (not cleaned.get('ai_model') or not cleaned.get('monthly_budget_usd') or not cleaned.get('daily_request_limit')):
             raise forms.ValidationError('Choose an allowed model and positive cost and request limits before enabling AI.')
         return cleaned
+
+
+class GmailOAuthClientForm(forms.Form):
+    client_id = forms.CharField(label='Gmail OAuth client ID', max_length=512,
+        widget=forms.TextInput(attrs={'class': 'form-input', 'autocomplete': 'off'}))
+    client_secret = forms.CharField(label='Gmail OAuth client secret', max_length=512, required=False,
+        widget=forms.PasswordInput(attrs={'class': 'form-input', 'autocomplete': 'new-password'}),
+        help_text='Leave blank to retain the saved secret for this client ID.')
+    redirect_uri = forms.URLField(label='Gmail OAuth redirect URI', max_length=1000,
+        widget=forms.URLInput(attrs={'class': 'form-input'}),
+        help_text='Enter the exact callback registered in Google Cloud, ending in /booking/gmail/callback/.')
+    generation = forms.IntegerField(min_value=0, widget=forms.HiddenInput)
+
+    def __init__(self, *args, connection=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.connection = connection
+        self.initial.update(
+            client_id=connection.oauth_client_id if connection else '',
+            redirect_uri=connection.oauth_redirect_uri if connection else '',
+            generation=connection.generation if connection else 0,
+        )
+
+    def clean_redirect_uri(self):
+        from .services.connections import valid_gmail_redirect
+        value = self.cleaned_data['redirect_uri']
+        if not valid_gmail_redirect(value):
+            raise forms.ValidationError('Use the HTTPS Gmail callback URL, or an HTTP loopback callback in local development.')
+        return value
+
+    def clean(self):
+        data = super().clean()
+        if not data.get('client_secret') and (
+            not self.connection or not self.connection.oauth_secret_ciphertext
+            or self.connection.oauth_client_id != data.get('client_id')
+        ):
+            self.add_error('client_secret', 'Enter the secret for this OAuth client ID.')
+        return data
+
+
+class ProviderCredentialForm(forms.Form):
+    api_key = forms.CharField(max_length=512, required=False,
+        widget=forms.PasswordInput(attrs={'class': 'form-input', 'autocomplete': 'new-password'}),
+        help_text='Leave blank to keep the saved key.')
+    daily_limit = forms.IntegerField(min_value=0, max_value=1000000,
+        widget=forms.NumberInput(attrs={'class': 'form-input'}), help_text='Use zero to pause lookups.')
+    remove_key = forms.BooleanField(required=False, label='Remove key and disable this provider')
+    generation = forms.IntegerField(min_value=0, widget=forms.HiddenInput)
+
+    def __init__(self, *args, credential=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.credential = credential
+        self.initial.update(daily_limit=credential.daily_limit if credential else 0,
+                            generation=credential.generation if credential else 0)
+
+    def clean(self):
+        data = super().clean()
+        key = data.get('api_key', '')
+        if key and any(char.isspace() for char in key):
+            self.add_error('api_key', 'Enter the API key without spaces.')
+        if key and data.get('remove_key'):
+            self.add_error('remove_key', 'Choose whether to save or remove the key.')
+        if data.get('daily_limit') and not data.get('remove_key') and not key and not (
+                self.credential and self.credential.key_ciphertext):
+            self.add_error('api_key', 'Enter an API key to enable this provider.')
+        return data
+
+
+class ModelPricingForm(forms.Form):
+    models = forms.CharField(label='Allowed models and pricing', max_length=16000, required=False,
+        widget=forms.Textarea(attrs={'class': 'form-input', 'rows': 4}),
+        help_text='One model per line as model ID, input USD per million tokens, output USD per million tokens, pricing version. Leave blank to inherit server settings.')
+
+    def __init__(self, *args, config, **kwargs):
+        super().__init__(*args, **kwargs)
+        prices = config.ai_model_pricing
+        if prices is not None:
+            self.initial['models'] = '\n'.join(f"{model}, {rate['input']}, {rate['output']}, {rate['version']}"
+                for model, rate in prices.items())
+
+    def clean_models(self):
+        from .services.budgets import amount
+        prices = {}
+        for number, line in enumerate(self.cleaned_data['models'].splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                model, input_price, output_price, version = (item.strip() for item in line.split(','))
+                if (not model or len(model) > 120 or any(char.isspace() for char in model)
+                        or not version or len(version) > 100 or model in prices):
+                    raise ValueError
+                inputs, outputs = amount(input_price), amount(output_price)
+                if min(inputs, outputs) <= 0:
+                    raise ValueError
+                prices[model] = {'input': str(inputs), 'output': str(outputs), 'version': version}
+            except ValueError:
+                raise forms.ValidationError(f'Line {number} needs a unique model ID, two positive prices, and a version.')
+        return prices or None

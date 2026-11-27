@@ -58,5 +58,5 @@ Phase 4 enforces exact approved recipients/content, suppression checks, CSRF,
 immutable approval, mailbox rechecks and read-only uncertain-send reconciliation.
 AI drafting only arranges existing reviewed paragraphs. See [outreach](OUTREACH.md).
 
-The inherited ICS fetcher, Spotify credentials and site-wide settings remain
+Spotify credentials and site-wide settings remain
 outside this new credential design. Do not reuse them for private band providers.

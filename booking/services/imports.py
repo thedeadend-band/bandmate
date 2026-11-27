@@ -19,6 +19,13 @@ def live_run(job):
     run = BookingResearchRun.objects.filter(job=job, group_id=job.group_id, status='running').first()
     if not run or run.expires_at <= timezone.now():
         raise ProviderError('research_cancelled_or_expired')
+    if run.scope.get('automation_cycle'):
+        from booking.models import BookingAICycle
+        from booking.permissions import can_manage_connections
+        if not can_manage_connections(job.actor, job.group) or not BookingAICycle.objects.filter(
+                pk=run.scope['automation_cycle'], schedule__group=job.group, schedule__enabled=True,
+                status='running', current_run=run).exists():
+            raise ProviderError('automation_disabled')
     if not type(job).objects.filter(pk=job.pk, status='processing', attempts=job.attempts).exists():
         raise ProviderError('lease_changed')
     if run.kind == 'gmail_import' and not BookingGmailConnection.objects.filter(group_id=job.group_id,
@@ -189,7 +196,8 @@ def purge_messages(group, *, expired_only=False, source_keys=None):
     # Keep only content-free hashes to prevent a later scheduled scan from
     # resurrecting deleted mail. Human-reviewed records remain separate.
     rows.update(message_id='', thread_id='', subject='', excerpt='', correspondents=[], sent_at=None, purged=True)
-    BookingCandidate.objects.filter(group=group, source_type='gmail', source_key__in=keys).update(
+    from django.db.models import Q
+    BookingCandidate.objects.filter(Q(source_ref__in=keys) | Q(source_key__in=keys), group=group, source_type='gmail').update(
         title='Removed email evidence', source_ref='', excerpt='', proposed={}, analysis={}, status='purged', content_hash='')
     BookingEvidence.objects.filter(group=group, source_type='gmail', source_ref__in=keys).update(excerpt='', source_ref='', content_hash='')
     return len(keys)

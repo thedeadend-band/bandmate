@@ -201,34 +201,6 @@ systemctl daemon-reload
 systemctl enable bandmate
 systemctl start bandmate
 
-cat > /etc/systemd/system/bandmate-calendar-sync.service << SVCEOF
-[Unit]
-Description=BandMate Calendar Sync
-After=network-online.target
-
-[Service]
-Type=oneshot
-WorkingDirectory=/srv/bandmate
-EnvironmentFile=/srv/bandmate/.env
-ExecStart=/srv/bandmate/.venv/bin/python manage.py sync_calendars
-SVCEOF
-
-cat > /etc/systemd/system/bandmate-calendar-sync.timer << TIMEREOF
-[Unit]
-Description=Run BandMate calendar sync regularly
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=15min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-TIMEREOF
-
-systemctl daemon-reload
-systemctl enable --now bandmate-calendar-sync.timer
-
 # Booking/Google foundation units are opt-in and need a verified service user.
 # See docs/booking/INSTALL_UPDATE.md; never start integrations on installation.
 

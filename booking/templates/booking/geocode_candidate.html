@@ -1,6 +1,6 @@
 {% extends "player/base.html" %}
 {% block title %}Review location – Booking{% endblock %}
-{% block content %}{% include "booking/record_nav.html" %}<div class="wiz-content feature-content">
+{% block content %}<div class="wiz-content feature-content">
 <h1 class="page-title">Review location: {{ candidate.title }}</h1>
 <p>Destination: {% if candidate.proposed.venue_id %}{{ target_venue.name|default:"Venue no longer available" }}{% else %}Band search center{% endif %}</p>
 <p>{{ active_group.name }} · {{ candidate.status }}</p><p>Latitude: {{ candidate.proposed.latitude }}<br>Longitude: {{ candidate.proposed.longitude }}<br>Precision: {{ candidate.proposed.precision }}/10</p>

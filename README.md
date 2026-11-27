@@ -42,6 +42,11 @@ and a scrub-able playhead.
 
 ## Quick start
 
+To test Booking and editable Calendar locally with sample data and separate
+storage, use the [local testing walkthrough](docs/booking/LOCAL_TESTING.md).
+It includes persistent test accounts, local calendars, gig preparation and a
+sample setlist without connecting real providers.
+
 ```bash
 # 1. Clone & enter the project
 cd bandmate
@@ -228,10 +233,8 @@ For a home-server deployment behind a reverse proxy (nginx, Caddy, etc.):
    ```
 ## Booking and Calendar development
 
-The Phase 0 foundation adds optional per-band Booking setup and explicit Booking
-and Calendar roles. Booking starts disabled; site staff designate initial managers
-through the group's feature panel. Calendar permissions work independently.
-Local-calendar source setup is available, while event editing, Google/Gmail OAuth,
-AI research and email sending are planned for later phases. Existing ICS stays
-read-only. See [implementation status](docs/booking/IMPLEMENTATION_PLAN.md) and
+Booking starts disabled per band. Site staff can designate an initial Calendar
+manager in the group's feature panel. Calendar managers connect Google accounts
+and choose which calendars to share. BandMate local calendars are also available.
+See [Calendar setup](docs/booking/CALENDAR_OAUTH_AND_EDITING.md) and
 [installation/update instructions](docs/booking/INSTALL_UPDATE.md).

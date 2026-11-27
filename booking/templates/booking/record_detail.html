@@ -1,26 +1,48 @@
 {% extends "player/base.html" %}
 {% block title %}{{ record.name }} – Booking{% endblock %}
-{% block content %}{% include "booking/record_nav.html" %}<div class="wiz-content feature-content">
-<h1 class="page-title">{{ record.name }}</h1><p>{{ active_group.name }} · {{ record.city|default:"Location unverified" }}</p>
+{% block content %}<div class="wiz-content feature-content">
+{% if kind == 'contacts' %}<a class="back-link" href="{% url 'booking:contacts' %}">Back to Contacts</a>{% endif %}
+{% if kind == 'locations' %}<a class="back-link" href="{% url 'booking:locations' %}">Back to Locations</a>{% endif %}
+<h1 class="page-title">{{ record.name }}</h1>
+{% if kind == "locations" %}<p>{{ record.get_location_type_display }}</p>{% endif %}
+{% if record.address or record.city or record.state %}<p>{{ record.address }}{% if record.address and record.city %}<br>{% endif %}{{ record.city }}{% if record.city and record.state %}, {% endif %}{{ record.state }}</p>{% endif %}
+{% if record.tags %}<p>{{ record.tags }}</p>{% endif %}
 {% if record.is_archived %}<p role="status">This source record was merged and is archived.</p>{% endif %}
 {% if blocked %}<p role="status">Blacklisted: hidden from ordinary results and blocked from discovery.</p>{% endif %}
 {% if no_contact %}<p role="status">Outreach is suppressed. Restoring visibility alone does not clear an opt-out.</p>{% endif %}
 {% if can_edit %}<p><a class="btn btn-add" href="{% url 'booking:record_edit' kind record.pk %}">Edit record</a></p>{% endif %}
 {% if record.website %}<p><a href="{{ record.website }}" target="_blank" rel="noopener noreferrer">View source website</a></p>{% endif %}
 {% for label,value in related %}<p>{{ label }}: {{ value }}</p>{% endfor %}
+{% if kind == 'opportunities' %}
+{% if record.venue_id %}<p>Location · <a href="{% url 'booking:location_detail' record.venue_id %}">{{ record.venue.name }}</a></p>{% endif %}
+{% if record.contact_id %}<p>Booking contact · <a href="{% url 'booking:contact_detail' record.contact_id %}">{{ record.contact.name }}</a></p>{% endif %}
+{% if not record.event_date or not record.venue_id or not record.contact_id %}<p role="status">Edit this opportunity to complete its location, booking contact, or event date.</p>{% endif %}
+{% endif %}
 {% if record.email %}<p>Email: {{ record.email }}</p>{% endif %}{% if record.phone %}<p>Phone: {{ record.phone }}</p>{% endif %}
 {% if record.location_evidence %}<p>{{ record.location_evidence }}</p>{% endif %}
-{% if record.latitude != None and record.longitude != None %}<p>Coordinates: {{ record.latitude }}, {{ record.longitude }}</p>{% endif %}
+{% if kind == "locations" and record.latitude != None and record.longitude != None %}<p>Coordinates: {{ record.latitude }}, {{ record.longitude }}</p>{% endif %}
+{% if kind == 'locations' and can_edit and record.latitude == None and record.longitude == None %}
+{% url 'booking:location_coordinates' record.pk as lookup_url %}
+{% include "booking/coordinate_lookup.html" with lookup_url=lookup_url %}
+{% endif %}
+{% if kind == 'contacts' %}
+<h2>Locations</h2>
+<ul class="feature-record-list">{% for location in locations %}<li><a href="{% url 'booking:location_detail' location.pk %}">{{ location.name }}</a></li>{% empty %}<li>No locations linked.</li>{% endfor %}</ul>
+{% elif kind == 'locations' %}
+<h2>Booking contact</h2>
+<ul class="feature-record-list">{% for contact in location_contacts %}<li><a href="{% url 'booking:contact_detail' contact.pk %}">{{ contact.name }}</a></li>{% empty %}<li>No contacts linked.</li>{% endfor %}</ul>
+{% endif %}
 {% if record.genres %}<p>Saved genres: {{ record.genres }}</p>{% endif %}
 {% if record.history_evidence %}<p>Previous booking: {{ record.prior_booking|yesno:"Yes,No" }} · {{ record.get_response_status_display }}</p><blockquote>{{ record.history_evidence }}</blockquote>{% endif %}
 {% if record.fee_evidence %}<p>Expected fee: {{ record.expected_fee }} · {{ record.fee_evidence }}</p>{% endif %}
 {% if kind == 'artist_gigs' %}<p>Public artist gig date: {{ record.event_date }}. This is not a booking by your band.</p><blockquote>{{ record.source_excerpt }}</blockquote>{% endif %}
-{% if kind == 'opportunities' %}{% if can_edit %}<p><a href="{% url 'booking:compose' record.pk %}">Create outreach draft</a> · <a href="{% url 'booking:publication' record.pk %}">Calendar publication</a></p>{% endif %}<p>{{ record.event_year }} · {{ record.get_stage_display }} · {{ record.get_priority_display }} priority</p>
+{% if kind == 'opportunities' %}{% if can_edit %}<p><a href="{% url 'booking:compose' record.pk %}">Create outreach draft</a></p>{% endif %}<p>{{ record.event_year }} · {{ record.get_stage_display }} · {{ record.get_priority_display }} priority</p>
 {% if can_edit %}<p><a href="{% url 'booking:record_new' 'opportunities' %}?from={{ record.pk }}">Start next year's edition</a> — dates must be reviewed for the new cycle.</p>{% endif %}
 <p>Event date: {{ record.event_date|default:"Unknown" }}<br>Applications open: {{ record.application_open_date|default:"Unknown" }}<br>Verified deadline: {{ record.verified_deadline|default:"Unknown" }}</p>
-{% if record.stage == 'confirmed' or has_gig_preparation %}<p><a class="btn btn-secondary" href="{% url 'booking:gig' record.pk %}">Setlist &amp; gig preparation</a></p>{% endif %}
+{% if record.application_url %}<p><a href="{{ record.application_url }}" rel="noopener noreferrer">Application form</a></p>{% endif %}
+{% if record.gig %}<p><a class="btn btn-secondary" href="{{ record.gig.get_absolute_url }}">View gig</a></p>
+{% elif can_edit and not blocked %}<p><a class="btn btn-add" href="{% url 'booking:confirm_gig' record.pk %}">Confirm gig</a></p>{% endif %}
 {% if record.deadline_excerpt %}<blockquote>{{ record.deadline_excerpt }}</blockquote><p><a href="{{ record.deadline_source }}" rel="noopener noreferrer" target="_blank">Application dates source</a></p>{% endif %}
-{% if record.predicted_window_start %}<h2>Predicted application window</h2><p>{{ record.predicted_window_start }} – {{ record.predicted_window_end }}. This is a forecast, not an official deadline.</p><p>{{ record.prediction_reason }}</p>{% endif %}
 {% endif %}
 {% if record.notes %}<h2>Notes</h2><div class="feature-prewrap">{{ record.notes }}</div>{% endif %}
 <h2>Evidence</h2><ul>{% for item in evidence %}<li>{{ item.field_name }} · {{ item.source_type }} · {{ item.created_at }}<br>{{ item.excerpt|default:"Excerpt removed under retention policy." }}</li>{% empty %}<li>Manually entered record. Add published evidence when verifying a deadline.</li>{% endfor %}</ul>

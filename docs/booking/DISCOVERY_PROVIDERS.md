@@ -8,8 +8,9 @@ All provider tests are mocked; no paid or live account calls were made.
 ## Public search and geocoding
 
 Two optional fixed-endpoint implementations are supplied: Brave Search and
-OpenCage. Both are off by default. Operators supply infrastructure keys in the
-protected service environment, select the adapter and set nonzero quotas:
+OpenCage. Both are off by default. A band admin can save the API keys and daily
+quotas in **Settings**. Enter zero to pause a provider. Existing deployments can
+continue to use the protected service environment as a fallback:
 
 ```sh
 BOOKING_SEARCH_PROVIDER=brave

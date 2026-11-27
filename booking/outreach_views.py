@@ -2,13 +2,13 @@ import uuid
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError
-from django.http import HttpResponseBadRequest, Http404, JsonResponse
+from django.http import HttpResponseBadRequest, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from player.group_permissions import audit
 from .models import (BookingEmailTemplate, BookingTemplateVersion, BookingDraft, BookingOpportunity,
-    BookingOutreachMessage, BookingReply, BookingJob)
+    BookingOutreachMessage, BookingReply, BookingJob, BookingSettings)
 from .permissions import require_booking
 from .outreach_forms import TemplateForm, ComposeForm, DraftForm, PLACEHOLDERS
 from .services.records import EDIT_ROLES, lock_band
@@ -20,6 +20,7 @@ from .services import outreach
 def templates(request):
     role = require_booking(request.user, request.active_group)
     return render(request, 'booking/templates.html', {'nav_active': 'booking', 'is_manager': role in outreach.MANAGERS,
+        'epk_url': BookingSettings.objects.get(group=request.active_group).epk_url,
         'rows': BookingEmailTemplate.objects.filter(group=request.active_group).order_by('name')})
 
 
@@ -35,36 +36,12 @@ def template_edit(request, template_id=None):
     if request.method == 'POST' and form.is_valid():
         try:
             outreach.save_template(request.active_group, request.user, form.cleaned_data, row)
-            return redirect('booking:templates')
+            return redirect('booking:drafts')
         except ValidationError as exc:
             form.add_error(None, exc)
     return render(request, 'booking/outreach_form.html', {'nav_active': 'booking', 'form': form,
         'title': 'Edit template' if row else 'New template', 'button': 'Save new version',
         'placeholders': sorted(PLACEHOLDERS), 'versions': row.versions.order_by('-number') if row else []})
-
-
-@login_required
-@require_GET
-def drafts(request):
-    role = require_booking(request.user, request.active_group)
-    return render(request, 'booking/drafts.html', {'nav_active': 'booking',
-        'is_manager': role in outreach.MANAGERS,
-        'rows': BookingDraft.objects.filter(group=request.active_group).select_related('opportunity').order_by('-updated_at')[:100]})
-
-
-@login_required
-@require_GET
-def outreach_export(request):
-    require_booking(request.user, request.active_group, outreach.MANAGERS)
-    from player.models import GroupAccessAudit
-    response = JsonResponse({'messages': list(BookingOutreachMessage.objects.filter(group=request.active_group).values(
-        'id', 'draft_id', 'actor_id', 'snapshot', 'content_hash', 'rfc_message_id', 'mailbox', 'status',
-        'gmail_message_id', 'gmail_thread_id', 'error_code', 'created_at', 'sent_at')),
-        'activity': list(GroupAccessAudit.objects.filter(group=request.active_group,
-            action__startswith='booking.').values('actor_id', 'action', 'target', 'previous_value', 'new_value', 'created_at'))})
-    response['Content-Disposition'] = 'attachment; filename="booking-outreach.json"'
-    response['Cache-Control'] = 'no-store'
-    return response
 
 
 @login_required
@@ -75,8 +52,11 @@ def compose(request, opportunity_id):
     parent_id = request.POST.get('reply_to') if request.method == 'POST' else request.GET.get('reply_to')
     parent = get_object_or_404(BookingOutreachMessage, group=request.active_group, pk=parent_id,
         draft__opportunity=opportunity, status='sent') if parent_id else None
+    location = opportunity.venue
     form = ComposeForm(request.POST if request.method == 'POST' else None, group=request.active_group,
-        initial={'contact': parent.draft.contact_id if parent else opportunity.contact_id})
+        location_type=location.location_type if location else None,
+        initial={'contact': parent.draft.contact_id if parent else opportunity.contact_id,
+                 'epk_url': BookingSettings.objects.get(group=request.active_group).epk_url})
     if request.method == 'POST' and form.is_valid():
         try:
             row = outreach.compose(request.active_group, request.user, opportunity, form.cleaned_data, parent)

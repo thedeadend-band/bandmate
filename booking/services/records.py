@@ -9,12 +9,11 @@ from django.db.models import F
 from django.utils import timezone
 from player.group_permissions import audit
 from booking.permissions import require_booking
-from booking.models import (BookingSettings, BookingMembershipRole, BookingOrganization, BookingVenue,
-    BookingContact, BookingEventSeries, BookingOpportunity, BookingIdentityAlias, BookingSuppression, BookingEvidence,
+from booking.models import (BookingSettings, BookingMembershipRole, BookingLocation, BookingContact,
+    BookingContactLocation, BookingOpportunity, BookingGig, BookingIdentityAlias, BookingSuppression, BookingEvidence,
     BookingArtistReference, BookingArtistGig)
 
-RECORDS = {'organizations': BookingOrganization, 'venues': BookingVenue, 'contacts': BookingContact,
-           'series': BookingEventSeries, 'opportunities': BookingOpportunity,
+RECORDS = {'locations': BookingLocation, 'contacts': BookingContact, 'opportunities': BookingOpportunity,
            'artists': BookingArtistReference, 'artist_gigs': BookingArtistGig}
 EDIT_ROLES = [BookingMembershipRole.Role.MANAGER, BookingMembershipRole.Role.EDITOR]
 
@@ -41,11 +40,11 @@ def canonical_url(value):
 
 
 def direct_keys(record):
-    keys = {('identity', str(record.identity)), ('name_city', normalized(record.name) + '|' + normalized(record.city))}
+    keys = {('identity', str(record.identity)), ('name_city', normalized(record.name) + '|' + normalized(getattr(record, 'city', '')))}
     if getattr(record, 'email', ''):
         keys.add(('email', record.email.lower()))
         keys.add(('domain', record.email.rsplit('@', 1)[-1].lower()))
-    if record.website:
+    if getattr(record, 'website', ''):
         url = canonical_url(record.website)
         keys.add(('url', url))
         keys.add(('domain', urlsplit(url).hostname))
@@ -72,7 +71,7 @@ class SuppressionIndex:
 
     def record_keys(self, record):
         keys = direct_keys(record) | self.aliases.get(record.identity, set())
-        for field in ['organization', 'venue', 'contact', 'series', 'artist']:
+        for field in ['venue', 'contact', 'series', 'artist']:
             if getattr(record, field + '_id', None):
                 related = getattr(record, field)
                 if related.group_id != self.group.pk:
@@ -108,11 +107,28 @@ class SuppressionIndex:
 
 
 def lock_band(group):
-    BookingSettings.objects.filter(group=group).update(updated_at=F('updated_at'))
+    if not BookingSettings.objects.filter(group=group).update(updated_at=F('updated_at')):
+        type(group).objects.filter(pk=group.pk).update(name=F('name'))
+
+
+def set_location_contact(location, contact):
+    opportunities = BookingOpportunity.objects.filter(group=location.group, venue=location)
+    gigs = BookingGig.objects.filter(group=location.group, venue=location)
+    links = BookingContactLocation.objects.filter(group=location.group, location=location)
+    if contact is None:
+        if opportunities.filter(is_archived=False).exists() or gigs.filter(cancelled_at__isnull=True).exists():
+            raise ValidationError('Assign another booking contact before removing this location’s contact.')
+        links.delete()
+        return
+    if contact.group_id != location.group_id or contact.is_archived:
+        raise ValidationError('Choose an active contact from this band.')
+    BookingContactLocation.objects.update_or_create(group=location.group, location=location, defaults={'contact': contact})
+    opportunities.exclude(contact=contact).update(contact=contact, revision=F('revision') + 1)
+    gigs.exclude(contact=contact).update(contact=contact, revision=F('revision') + 1)
 
 
 @transaction.atomic
-def save_record(form, actor, group, revision=None, *, source=None):
+def save_record(form, actor, group, revision=None, *, source=None, update_contact_locations=True):
     lock_band(group)
     require_booking(actor, group, EDIT_ROLES)
     record = form.instance
@@ -126,9 +142,37 @@ def save_record(form, actor, group, revision=None, *, source=None):
         record.revision = current.revision + 1
     dates_changed = isinstance(record, BookingOpportunity) and (record.verified_deadline or record.application_open_date) and (not record.pk or any(
         getattr(current, field) != getattr(record, field) for field in ['application_open_date', 'verified_deadline', 'deadline_source', 'deadline_excerpt', 'event_year']))
+    if isinstance(record, BookingOpportunity):
+        if not record.venue_id or not record.event_date:
+            raise ValidationError('Choose a location and event date.')
+        contact = record.venue.contacts.filter(group=group, is_archived=False).first()
+        if not contact:
+            raise ValidationError('Assign a booking contact to this location first.')
+        record.contact = contact
     if dates_changed:
         record.last_verified_at = timezone.now()
-    record = form.save()
+    if isinstance(record, BookingContact):
+        if update_contact_locations:
+            selected_ids = {location.pk for location in form.cleaned_data['locations']}
+            locations = BookingLocation.objects.filter(group=group, is_archived=False, pk__in=selected_ids)
+            if set(locations.values_list('pk', flat=True)) != selected_ids:
+                raise ValidationError('Choose active locations from this band.')
+        record.save()
+        if update_contact_locations:
+            links = BookingContactLocation.objects.filter(group=group, contact=record)
+            for link in links.exclude(location__in=locations):
+                set_location_contact(link.location, None)
+            for location in locations:
+                if BookingContactLocation.objects.filter(group=group, location=location).exclude(contact=record).exists():
+                    raise ValidationError('This location already has a booking contact. Change it from the location page.')
+                set_location_contact(location, record)
+    else:
+        record = form.save()
+        if isinstance(record, BookingLocation) and update_contact_locations:
+            set_location_contact(record, form.cleaned_data['contact'])
+        if isinstance(record, BookingOpportunity) and record.stage == BookingOpportunity.Stage.CONFIRMED:
+            from .gig_workflow import promote
+            promote(record, actor)
     remember_aliases(record)
     if dates_changed:
         for field in ['application_open_date', 'verified_deadline']:
@@ -141,6 +185,9 @@ def save_record(form, actor, group, revision=None, *, source=None):
             source_type=source.source_type, source_ref=source.source_ref, excerpt=source.excerpt,
             content_hash=source.content_hash, confidence='human_reviewed', event_year=getattr(record, 'event_year', None))
     audit(group, actor, 'booking.record.saved', record.identity, new=record._meta.model_name)
+    if isinstance(record, BookingLocation):
+        from .coordinates import queue_if_available
+        queue_if_available(record, actor)
     return record
 
 
@@ -160,9 +207,22 @@ def merge_records(group, actor, kind, source_id, target_id):
     # Preserve all source identities, including suppression matches, on the target.
     for alias in BookingIdentityAlias.objects.filter(group=group, identity=source.identity):
         BookingIdentityAlias.objects.get_or_create(group=group, identity=target.identity, kind=alias.kind, value=alias.value)
+    if model in (BookingContact, BookingLocation):
+        if model == BookingContact:
+            for link in BookingContactLocation.objects.filter(group=group, contact=source):
+                set_location_contact(link.location, target)
+        else:
+            source_link = BookingContactLocation.objects.filter(group=group, location=source).first()
+            target_link = BookingContactLocation.objects.filter(group=group, location=target).first()
+            if source_link and target_link and source_link.contact_id != target_link.contact_id:
+                raise ValidationError('Assign the same booking contact to both locations before merging.')
+            if source_link:
+                if not target_link:
+                    set_location_contact(target, source_link.contact)
+                source_link.delete()
     for other in RECORDS.values():
         for field in other._meta.fields:
-            if field.is_relation and field.related_model == model:
+            if field.many_to_one and field.related_model == model:
                 other.objects.filter(group=group, **{field.name: source}).update(**{field.name: target}, revision=F('revision') + 1)
     if kind == 'opportunities':
         from booking.models import BookingFollowUp, BookingCandidate

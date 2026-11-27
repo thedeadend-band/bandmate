@@ -20,7 +20,7 @@ def source_write_allowed(user, group, source, *, private=False):
     """Fresh local policy gate, NOT a substitute for live provider authorization.
 
     Re-fetch source/account on every check so stale model/form instances cannot
-    retain write access after a policy change. ICS and unknown types fail closed.
+    retain write access after a policy change. Unknown types fail closed.
     """
     if role_for(GroupCalendarRole, user, group) not in (
             GroupCalendarRole.Role.MANAGER, GroupCalendarRole.Role.EDITOR):

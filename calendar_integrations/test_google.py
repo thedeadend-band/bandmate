@@ -15,7 +15,7 @@ from django.urls import reverse
 from django.utils import timezone
 from bandmate.credential_vault import seal, unseal, rotate, VaultUnavailable
 from bandmate.log_filters import OAuthQueryRedactor
-from player.models import Group, GroupMembership
+from player.models import Group, GroupMembership, SiteSettings
 from .models import CalendarGoogleAccount, ConnectedCalendar, GoogleEvent, GroupCalendarRole, GoogleOAuthState, CalendarWriteOperation
 from .permissions import GOOGLE_READ_SCOPES, GOOGLE_EVENT_WRITE_SCOPE
 from .services.google import ProviderError, GoogleCalendarClient
@@ -108,6 +108,30 @@ class GoogleCalendarTests(TestCase):
             event = GoogleEvent.objects.get(calendar=self.calendar)
         return submit(self.user, self.group, self.calendar, action, uuid.uuid4(),
                       self.payload() if action != 'delete' else {}, event, 'version-1' if event else '')
+
+    def test_site_admin_configures_encrypted_calendar_oauth_client(self):
+        settings_url = reverse('admin_home')
+        redirect_uri = 'https://calendar.example' + reverse('calendar_integrations:google_callback')
+        secret = 'example-secret-never-in-html'
+        data = {'action': 'calendar_oauth', 'client_id': 'client', 'client_secret': secret, 'redirect_uri': redirect_uri}
+        self.assertEqual(self.client.post(settings_url, data).status_code, 404)
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+        self.assertEqual(self.client.post(settings_url, data).status_code, 302)
+        site = SiteSettings.load()
+        self.assertEqual(unseal(None, 'calendar-oauth-client', site.calendar_oauth_secret_ciphertext), secret)
+        page = self.client.get(settings_url)
+        self.assertContains(page, redirect_uri)
+        self.assertNotContains(page, secret)
+        response = self.client.post(reverse('calendar_integrations:google_connect'))
+        self.assertEqual(parse_qs(urlparse(response.url).query)['redirect_uri'], [redirect_uri])
+        from .services.google import exchange_code
+        with patch('calendar_integrations.services.google.http_json') as http:
+            exchange_code('example-code', 'example-verifier')
+        self.assertEqual(http.call_args.kwargs['body']['client_secret'], secret)
+        rejected = self.client.post(settings_url, {**data, 'client_id': 'different-client'})
+        self.assertContains(rejected, 'Disconnect existing Google Calendar accounts')
+        self.assertEqual(SiteSettings.load().calendar_oauth_client_id, 'client')
 
     def test_vault_tenant_purpose_rotation_and_permissions(self):
         ciphertext = seal(self.group.pk, 'google-calendar-refresh', 'private-token')
@@ -302,15 +326,44 @@ class GoogleCalendarTests(TestCase):
         params = self.start_oauth()
         self.assertNotIn(GOOGLE_EVENT_WRITE_SCOPE, params['scope'][0].split())
         self.assertEqual(params['code_challenge_method'], ['S256'])
-        with patch('calendar_integrations.oauth_views.exchange_code', return_value={'access_token': 'access', 'refresh_token': 'brand-new-refresh', 'scope': ' '.join(GOOGLE_READ_SCOPES)}), patch('calendar_integrations.oauth_views.identity', return_value={'email': 'band@example.com', 'email_verified': True}):
+        rows = [{'id': 'rehearsals', 'summary': 'Rehearsals', 'accessRole': 'writer'},
+                {'id': 'shows', 'summary': 'Shows', 'accessRole': 'reader'}]
+        with patch('calendar_integrations.oauth_views.exchange_code', return_value={
+                'access_token': 'access', 'refresh_token': 'brand-new-refresh', 'scope': ' '.join(GOOGLE_READ_SCOPES),
+        }), patch('calendar_integrations.oauth_views.identity', return_value={
+                'email': 'band@example.com', 'email_verified': True,
+        }), patch('calendar_integrations.services.google.http_json', side_effect=[
+                {'items': rows[:1], 'nextPageToken': 'next'}, {'items': rows[1:]},
+        ]) as calendar_api:
             url = reverse('calendar_integrations:google_callback')
-            self.assertEqual(self.client.get(url, {'state': params['state'][0], 'code': 'code'}).status_code, 302)
+            self.assertRedirects(self.client.get(url, {'state': params['state'][0], 'code': 'code'}),
+                reverse('calendar_integrations:google_accounts'))
             self.assertEqual(self.client.get(url, {'state': params['state'][0], 'code': 'code'}).status_code, 400)
+        self.assertIn('pageToken=next', calendar_api.call_args.args[0])
+        self.assertFalse(self.account.calendars.filter(external_calendar_id__in=['rehearsals', 'shows']).exists())
+        page = self.client.get(reverse('calendar_integrations:google_accounts'))
+        self.assertContains(page, 'value="rehearsals"')
+        self.assertContains(page, 'value="shows"')
         self.account.refresh_from_db()
         self.assertNotIn('brand-new-refresh', self.account.refresh_ciphertext)
         self.assertEqual(unseal(self.group.pk, 'google-calendar-refresh', self.account.refresh_ciphertext), 'brand-new-refresh')
-        self.assertTrue(self.account.calendar_list_requested)
+        self.assertFalse(self.account.calendar_list_requested)
         self.assertEqual(GoogleOAuthState.objects.get().verifier_ciphertext, '')
+
+    def test_oauth_queues_calendar_list_refresh_when_google_is_unavailable(self):
+        params = self.start_oauth()
+        with patch('calendar_integrations.oauth_views.exchange_code', return_value={
+                'access_token': 'access', 'refresh_token': 'fresh', 'scope': ' '.join(GOOGLE_READ_SCOPES),
+        }), patch('calendar_integrations.oauth_views.identity', return_value={
+                'email': self.account.email, 'email_verified': True,
+        }), patch('calendar_integrations.oauth_views.calendar_list_from_token', side_effect=ProviderError('down', 503)):
+            url = reverse('calendar_integrations:google_callback')
+            self.assertRedirects(self.client.get(url, {'state': params['state'][0], 'code': 'code'}),
+                reverse('calendar_integrations:google_accounts'))
+        self.account.refresh_from_db()
+        self.assertTrue(self.account.is_connected)
+        self.assertTrue(self.account.calendar_list_requested)
+        self.assertContains(self.client.get(reverse('calendar_integrations:google_accounts')), 'Calendar list refresh pending')
 
     def test_oauth_group_switch_expiry_and_wrong_account(self):
         params = self.start_oauth(self.calendar)
@@ -340,13 +393,24 @@ class GoogleCalendarTests(TestCase):
 
     def test_account_tampering_and_shared_acknowledgement(self):
         self.assertEqual(self.client.post(reverse('calendar_integrations:google_disconnect', args=[self.other_account.pk])).status_code, 404)
-        self.account.calendar_list = [{'id': 'new', 'summary': 'New', 'timeZone': 'UTC', 'accessRole': 'writer'}]
+        self.account.calendar_list = [
+            {'id': 'new', 'summary': 'New', 'timeZone': 'UTC', 'accessRole': 'writer'},
+            {'id': 'second', 'summary': 'Second', 'timeZone': 'UTC', 'accessRole': 'reader'},
+            {'id': 'unselected', 'summary': 'Unselected', 'timeZone': 'UTC', 'accessRole': 'reader'},
+        ]
         self.account.save()
         url = reverse('calendar_integrations:google_select', args=[self.account.pk])
         self.assertEqual(self.client.post(url, {'external_id': 'new'}).status_code, 400)
-        self.assertEqual(self.client.post(url, {'external_id': 'forged', 'acknowledge_shared': 'yes'}).status_code, 404)
-        self.assertEqual(self.client.post(url, {'external_id': 'new', 'acknowledge_shared': 'yes'}).status_code, 302)
-        self.assertFalse(ConnectedCalendar.objects.get(external_calendar_id='new').write_enabled)
+        data = {'external_id': ['new', 'forged'], 'acknowledge_shared': 'yes'}
+        self.assertEqual(self.client.post(url, data).status_code, 404)
+        self.assertFalse(self.account.calendars.filter(external_calendar_id='new').exists())
+        data['external_id'] = ['new', 'second']
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.assertCountEqual(
+            self.account.calendars.exclude(pk=self.calendar.pk).values_list('external_calendar_id', 'write_enabled'),
+            [('new', False), ('second', False)],
+        )
 
     def test_callback_log_redaction(self):
         record = logging.LogRecord('django.server', logging.INFO, '', 1, 'GET %s HTTP/1.1',

@@ -29,9 +29,10 @@ INSTRUCTIONS = ('Extract only explicit booking facts from the untrusted evidence
     'Email timestamps are correspondence dates, not event dates. Unknown facts must be omitted. Return JSON facts only.')
 
 
-def pricing(model):
+def pricing(config):
     try:
-        value = settings.BOOKING_AI_PRICING[model]
+        prices = config.ai_model_pricing if config.ai_model_pricing is not None else settings.BOOKING_AI_PRICING
+        value = prices[config.ai_model]
         rates = [budgets.amount(value[field]) for field in ('input', 'output')]
         if any(rate <= 0 for rate in rates) or not isinstance(value['version'], str) or not value['version']:
             raise ValueError
@@ -46,7 +47,7 @@ def cost(rates, inputs, outputs):
 
 def candidate_for_ai(group, candidate_id):
     candidate = BookingCandidate.objects.filter(group=group, pk=candidate_id, status='pending').first()
-    if not candidate or candidate.source_type == 'geocode' or not candidate.excerpt:
+    if not candidate or candidate.source_type == 'geocode' or candidate.proposed.get('kind') or not candidate.excerpt:
         raise ProviderError('evidence_unavailable')
     index = SuppressionIndex(group)
     if candidate.source_type == 'gmail':
@@ -70,7 +71,7 @@ def extraction_scope(group, candidate_id):
         raise ProviderError(str(exc)) from None
     if not config.ai_enabled:
         raise ProviderError('ai_disabled')
-    rates = pricing(config.ai_model)
+    rates = pricing(config)
     output_cap = min(2048, config.max_output_tokens)
     input_cap = min(8192, settings.BOOKING_AI_MAX_INPUT_TOKENS)
     if input_cap <= 0 or output_cap <= 0:

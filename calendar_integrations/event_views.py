@@ -7,7 +7,6 @@ from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods
 from player.group_permissions import member_of
-from player.models import CalendarEvent
 from .models import BandmateLocalCalendar, ConnectedCalendar, LocalEvent, GoogleEvent, CalendarWriteOperation, CalendarMutationAudit
 from .forms import EventForm
 from .permissions import source_write_allowed, require_source_write
@@ -48,8 +47,6 @@ def event_for(request, kind, pk):
     if kind == 'google':
         return get_object_or_404(GoogleEvent.objects.select_related('calendar__account'), pk=pk,
             calendar__account__group=request.active_group, calendar__account__is_connected=True, calendar__is_enabled=True, is_deleted=False)
-    if kind == 'ics':
-        return get_object_or_404(CalendarEvent, pk=pk, source__group=request.active_group, source__is_enabled=True)
     raise Http404
 
 
@@ -57,14 +54,14 @@ def event_for(request, kind, pk):
 @require_http_methods(['GET'])
 def detail(request, kind, event_id):
     event = event_for(request, kind, event_id)
-    editable = kind != 'ics' and source_write_allowed(request.user, request.active_group, event.calendar)
-    if kind == 'google':
-        editable = editable and event.mutable
     from booking.presentation import gig_links
+    from booking.services.gig_workflow import linked_gig
+    gig = linked_gig(request.active_group, kind, event)
     return render(request, 'calendar_integrations/event_detail.html', {
-        'event': event, 'kind': kind, 'editable': editable, 'nav_active': 'calendar',
-        'booking_gigs': gig_links(request.user, request.active_group, kind=kind, event=event),
-        'source_name': event.source.name if kind == 'ics' else event.calendar.name})
+        'event': event, 'kind': kind, 'nav_active': 'calendar',
+        'gig': gig,
+        'booking_gigs': [] if gig else gig_links(request.user, request.active_group, kind=kind, event=event),
+        'source_name': event.calendar.name})
 
 
 @login_required
@@ -100,7 +97,8 @@ def create(request):
 @audit_denials
 def edit(request, kind, event_id):
     event = event_for(request, kind, event_id)
-    if kind == 'ics':
+    from booking.services.gig_workflow import linked_gig
+    if linked_gig(request.active_group, kind, event):
         raise Http404
     require_source_write(request.user, request.active_group, event.calendar)
     if kind == 'google' and not event.mutable:
@@ -130,7 +128,8 @@ def edit(request, kind, event_id):
 @audit_denials
 def delete(request, kind, event_id):
     event = event_for(request, kind, event_id)
-    if kind == 'ics':
+    from booking.services.gig_workflow import linked_gig
+    if linked_gig(request.active_group, kind, event):
         raise Http404
     require_source_write(request.user, request.active_group, event.calendar)
     if kind == 'google' and not event.mutable:

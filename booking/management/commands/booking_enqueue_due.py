@@ -3,7 +3,7 @@ from booking.services.research_jobs import enqueue_due
 
 
 class Command(BaseCommand):
-    help = 'Enqueue approved public-source revisits and purge expired email excerpts; no network calls.'
+    help = 'Enqueue scheduled Booking AI searches and purge expired email excerpts.'
 
     def handle(self, *args, **options):
-        self.stdout.write(f'Scheduled public-source research jobs: {enqueue_due()}. No provider calls made by scheduler.')
+        self.stdout.write(f'Automated Booking search jobs queued: {enqueue_due()}.')

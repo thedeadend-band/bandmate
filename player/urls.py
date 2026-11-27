@@ -1,4 +1,5 @@
 from django.urls import path
+from booking import scheduled_gig_views
 
 from . import views
 from . import wizard_views
@@ -41,7 +42,6 @@ urlpatterns = [
     path('setlists/', views.setlist_list, name='setlist_list'),
     path('setlists/new/', views.setlist_create, name='setlist_create'),
     path('setlists/<int:setlist_id>/edit/', views.setlist_edit, name='setlist_edit'),
-    path('setlists/<int:setlist_id>/details/', views.setlist_details_update, name='setlist_details_update'),
     path('setlists/<int:setlist_id>/delete/', views.setlist_delete, name='setlist_delete'),
     path('setlists/<int:setlist_id>/play/', views.setlist_player, name='setlist_player'),
     path('setlists/import/spotify/', views.setlist_import_spotify, name='setlist_import_spotify'),
@@ -65,6 +65,11 @@ urlpatterns = [
     # Calendar
     path('calendar/', views.calendar_view, name='calendar'),
     path('calendar/sources/', views.calendar_sources, name='calendar_sources'),
+    path('gigs/', scheduled_gig_views.directory, name='gig_list'),
+    path('gigs/new/', scheduled_gig_views.edit, name='gig_create'),
+    path('gigs/<int:gig_id>/', scheduled_gig_views.detail, name='gig_detail'),
+    path('gigs/<int:gig_id>/edit/', scheduled_gig_views.edit, name='gig_edit'),
+    path('gigs/<int:gig_id>/cancel/', scheduled_gig_views.cancel, name='gig_cancel'),
     # Download Tracks
     path('download-tracks/', views.download_tracks, name='download_tracks'),
     path('api/download-tracks/search/', views.download_tracks_search, name='download_tracks_search'),

@@ -9,6 +9,7 @@ staticfiles/
 dist/
 build/
 .env
+/.local-test/
 /.booking-worker.lock
 /.google-calendar-sync.lock
 .DS_Store

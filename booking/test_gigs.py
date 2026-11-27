@@ -9,8 +9,8 @@ from django.urls import reverse
 from player.models import Group, GroupMembership, GroupAccessAudit, Setlist, SetlistEntry
 from calendar_integrations.models import BandmateLocalCalendar, LocalEvent, CalendarWriteOperation
 from .models import (BookingSettings, BookingMembershipRole, BookingOpportunity, BookingGigPlan,
-    BookingResource, BookingRehearsal, BookingContact, BookingSuppression, BookingCalendarPublication, BookingJob)
-from .services.gigs import save_plan, save_resource, save_rehearsal, rehearsal_status
+    BookingResource, BookingRehearsal, BookingContact, BookingContactLocation, BookingLocation, BookingSuppression, BookingCalendarPublication, BookingJob)
+from .services.gigs import save_plan, save_rehearsal, rehearsal_status
 from .services.outreach import compose, save_template
 from .outreach_forms import ComposeForm
 from .presentation import milestones
@@ -33,13 +33,18 @@ class GigPreparationTests(TestCase):
                 membership = GroupMembership.objects.create(group=group, user=user)
                 if role:
                     BookingMembershipRole.objects.create(membership=membership, role=role)
+        cls.contact = BookingContact.objects.create(group=cls.a, name='Booker', email='booker@example.com')
+        foreign_contact = BookingContact.objects.create(group=cls.b, name='Private booker', email='booker@example.org')
+        venue = BookingLocation.objects.create(group=cls.a, name='Riverfront')
+        foreign_venue = BookingLocation.objects.create(group=cls.b, name='Private stage')
+        BookingContactLocation.objects.create(group=cls.a, contact=cls.contact, location=venue)
+        BookingContactLocation.objects.create(group=cls.b, contact=foreign_contact, location=foreign_venue)
         cls.gig = BookingOpportunity.objects.create(group=cls.a, name='Riverfront summer gig',
-            event_year=2027, event_date=date(2027, 7, 10), stage='confirmed')
+            venue=venue, contact=cls.contact, event_year=2027, event_date=date(2027, 7, 10), stage='confirmed')
         cls.foreign_gig = BookingOpportunity.objects.create(group=cls.b, name='Private band B gig',
-            event_year=2027, stage='confirmed')
+            venue=foreign_venue, contact=foreign_contact, event_year=2027, event_date=date(2027, 7, 12), stage='confirmed')
         cls.setlist = Setlist.objects.create(group=cls.a, owner=cls.member, name='Band A set', date=date(2027, 6, 1))
         cls.foreign_setlist = Setlist.objects.create(group=cls.b, owner=cls.manager, name='Private band B set')
-        cls.contact = BookingContact.objects.create(group=cls.a, name='Booker', email='booker@example.com')
         cls.resource = BookingResource.objects.create(group=cls.a, name='Public EPK', kind='epk',
             url='https://band.example/epk', notes='Private resource notes', approved_for_outreach=True)
         cls.foreign_resource = BookingResource.objects.create(group=cls.b, name='Private band B EPK',
@@ -71,7 +76,8 @@ class GigPreparationTests(TestCase):
             datetime(2027, 8, 1, tzinfo=timezone.utc))[1]
 
     def test_gets_do_not_create_preparation_or_jobs(self):
-        for name, args in [('gigs', []), ('gig', [self.gig.pk]), ('resources', []),
+        self.assertContains(self.client.get(reverse('gig_list')), 'Upcoming Gigs')
+        for name, args in [('gig', [self.gig.pk]), ('drafts', []),
                 ('resource_new', []), ('rehearsal_new', [self.gig.pk])]:
             self.assertEqual(self.client.get(reverse('booking:' + name, args=args)).status_code, 200)
         self.assertFalse(BookingGigPlan.objects.exists())
@@ -80,14 +86,15 @@ class GigPreparationTests(TestCase):
 
     def test_role_matrix(self):
         for user, read_status, edit_status, manager_status in [(self.manager, 200, 200, 200),
-                (self.editor, 200, 200, 404), (self.viewer, 200, 404, 404),
-                (self.member, 404, 404, 404), (self.staff, 404, 404, 404)]:
+                (self.editor, 200, 200, 200), (self.viewer, 200, 200, 200),
+                (self.member, 200, 200, 200), (self.staff, 404, 404, 404)]:
             self.login(user)
             with self.subTest(user=user.username):
-                for name, args in [('gigs', []), ('gig', [self.gig.pk]), ('resources', [])]:
+                self.assertEqual(self.client.get(reverse('gig_list')).status_code, read_status)
+                for name, args in [('gig', [self.gig.pk]), ('drafts', [])]:
                     self.assertEqual(self.client.get(reverse('booking:' + name, args=args)).status_code, read_status)
                 self.assertEqual(self.client.get(reverse('booking:rehearsal_new', args=[self.gig.pk])).status_code, edit_status)
-                self.assertEqual(self.client.get(reverse('booking:resource_edit', args=[self.resource.pk])).status_code, manager_status)
+                self.assertEqual(self.client.get(reverse('booking:epk_edit')).status_code, manager_status)
 
     def test_shared_user_cannot_address_other_band_ids(self):
         self.plan(); row = self.rehearsal()
@@ -177,7 +184,8 @@ class GigPreparationTests(TestCase):
         BookingSuppression.objects.create(group=self.a, kind='identity', value=str(self.gig.identity), reason='Blocked')
         with self.assertRaises(ValidationError):
             self.plan()
-        self.assertNotContains(self.client.get(reverse('booking:gigs')), self.gig.name)
+        self.assertRedirects(self.client.get(reverse('booking:gigs')), reverse('gig_list'))
+        self.assertNotContains(self.client.get(reverse('gig_list')), self.gig.name)
 
     def test_disable_or_revocation_blocks_new_mutations_and_preserves_data(self):
         plan = self.plan(); row = self.rehearsal()
@@ -188,21 +196,18 @@ class GigPreparationTests(TestCase):
             rehearsal_status(self.a, self.manager, row.pk, row.revision, 'complete')
         self.assertEqual(self.client.get(reverse('booking:gig', args=[self.gig.pk])).status_code, 404)
         BookingSettings.objects.filter(group=self.a).update(enabled=True)
-        BookingMembershipRole.objects.filter(membership__group=self.a, membership__user=self.manager).delete()
+        GroupMembership.objects.filter(group=self.a, user=self.manager).delete()
         with self.assertRaises(Http404):
             save_plan(self.a, self.manager, self.gig.pk, {'revision': plan.revision})
         plan.refresh_from_db(); self.assertEqual(plan.notes, 'Private load-in notes')
 
-    def test_writes_require_csrf_and_viewers_cannot_post(self):
+    def test_writes_require_csrf(self):
         row = self.rehearsal()
         paths = [reverse('booking:gig', args=[self.gig.pk]), reverse('booking:resource_new'),
             reverse('booking:rehearsal_new', args=[self.gig.pk]), reverse('booking:rehearsal_status', args=[row.pk])]
         csrf = Client(enforce_csrf_checks=True); self.login(self.manager, client=csrf)
         for path in paths:
             self.assertEqual(csrf.post(path, {}).status_code, 403)
-        self.login(self.viewer)
-        for path in paths:
-            self.assertEqual(self.client.post(path, {}).status_code, 404)
         self.assertEqual(self.client.get(paths[-1]).status_code, 405)
 
     def test_rehearsal_duplicate_click_is_idempotent(self):
@@ -261,39 +266,20 @@ class GigPreparationTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(BookingRehearsal.objects.exists())
 
-    def test_resources_are_private_and_manager_maintained(self):
-        self.assertNotContains(self.client.get(reverse('booking:resources')), self.foreign_resource.name)
-        self.login(self.editor)
-        self.assertEqual(self.client.post(reverse('booking:resource_edit', args=[self.resource.pk]), {}).status_code, 404)
-        with self.assertRaises(Http404):
-            save_resource(self.a, self.editor, self.resource.pk, {})
-
-    def test_resource_url_validation_and_stale_revision(self):
-        data = {'revision': 0, 'name': 'Stage plot', 'kind': 'stage_plot', 'url': 'https://band.example/stage',
-            'notes': '', 'approved_for_outreach': False, 'is_archived': False}
-        for url in ('javascript:alert(1)', 'file:///etc/passwd', 'https://user:password@example.com/epk'):
-            response = self.client.post(reverse('booking:resource_new'), data | {'url': url})
-            self.assertEqual(response.status_code, 400)
-        row = save_resource(self.a, self.manager, None, data)
-        with self.assertRaises(ValidationError):
-            save_resource(self.a, self.manager, row.pk, data)
-        row = save_resource(self.a, self.manager, row.pk, data | {'revision': row.revision, 'is_archived': True})
-        self.assertTrue(row.is_archived)
-        self.assertNotContains(self.client.get(reverse('booking:gig', args=[self.gig.pk])), row.url)
-
-    def test_outreach_choices_only_offer_active_reviewed_epks(self):
-        for changes in ({'is_archived': True}, {'approved_for_outreach': False}, {'kind': 'rider'}):
-            BookingResource.objects.filter(pk=self.resource.pk).update(**changes)
-            form = ComposeForm(group=self.a)
-            self.assertFalse(form.fields['epk_resource'].queryset.exists())
-            with self.assertRaises(ValidationError):
-                compose(self.a, self.editor, self.gig, {'contact': self.contact, 'epk_resource': self.resource})
-            BookingResource.objects.filter(pk=self.resource.pk).update(is_archived=False, approved_for_outreach=True, kind='epk')
-        with self.assertRaises(ValidationError):
-            compose(self.a, self.editor, self.gig, {'contact': self.contact, 'epk_resource': self.foreign_resource})
-        form = ComposeForm({'contact': self.contact.pk, 'epk_resource': self.resource.pk,
-            'epk_url': 'https://second.example/epk'}, group=self.a)
-        self.assertFalse(form.is_valid())
+    def test_epk_page_shows_one_replaceable_band_link(self):
+        BookingSettings.objects.filter(group=self.b).update(epk_url=self.foreign_resource.url)
+        page = self.client.get(reverse('booking:drafts'))
+        self.assertNotContains(page, self.foreign_resource.url)
+        self.assertNotContains(page, '+ Resource')
+        url = reverse('booking:epk_edit')
+        for bad in ('javascript:alert(1)', 'file:///etc/passwd', 'https://user:password@example.com/epk'):
+            self.assertEqual(self.client.post(url, {'epk_url': bad}).status_code, 400)
+        for valid in ('https://band.example/press', 'https://band.example/new-press'):
+            self.assertRedirects(self.client.post(url, {'epk_url': valid}), reverse('booking:drafts') + '#epk')
+            self.assertContains(self.client.get(reverse('booking:drafts')), valid)
+        page = self.client.get(reverse('booking:compose', args=[self.gig.pk]))
+        self.assertEqual(page.context['form'].initial['epk_url'], 'https://band.example/new-press')
+        self.assertNotIn('epk_resource', page.context['form'].fields)
 
     def test_epk_draft_copies_exact_url_and_provenance_without_private_notes(self):
         template = save_template(self.a, self.manager, {'name': 'EPK intro', 'category': 'venue',
@@ -316,7 +302,7 @@ class GigPreparationTests(TestCase):
         self.login(self.member)
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
-        self.assertNotContains(response, self.gig.name)
+        self.assertContains(response, self.gig.name)
         self.assertNotContains(response, 'Private load-in notes')
         self.login(self.manager)
         BookingSettings.objects.filter(group=self.a).update(enabled=False)
@@ -334,7 +320,7 @@ class GigPreparationTests(TestCase):
         gig_url = reverse('booking:gig', args=[self.gig.pk])
         self.assertContains(self.client.get(url), gig_url)
         self.login(self.member)
-        self.assertNotContains(self.client.get(url), self.gig.name)
+        self.assertContains(self.client.get(url), self.gig.name)
         self.login(self.manager)
         link.linked = False; link.save()
         self.assertNotContains(self.client.get(url), gig_url)
@@ -342,7 +328,7 @@ class GigPreparationTests(TestCase):
     def test_rehearsal_overlays_are_hidden_from_non_booking_members(self):
         self.rehearsal()
         start, end = datetime(2027, 7, 1, tzinfo=timezone.utc), datetime(2027, 8, 1, tzinfo=timezone.utc)
-        self.assertEqual(milestones(self.member, self.a, start, end), ([], []))
+        self.assertEqual(milestones(self.staff, self.a, start, end), ([], []))
         self.assertFalse(any('rehearsal' in e['id'] for e in milestones(self.manager, self.b, start, end)[1]))
         BookingSuppression.objects.create(group=self.a, kind='identity', value=str(self.gig.identity), reason='Blocked')
         self.assertFalse(any('rehearsal' in e['id'] for e in self.overlay()))

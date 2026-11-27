@@ -25,16 +25,18 @@ from django.db import transaction
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django_ratelimit.decorators import ratelimit
 
 from .models import (
-    CalendarEvent, CalendarSource, Group, GroupMembership, GroupSong,
+    Group, GroupMembership, GroupSong,
     Setlist, SetlistEntry, SongCelebrationDismissal, SongReadiness,
     PitchShiftJob, PlaybackPreference, SiteSettings, SpotifyConnection,
     UserProfile,
 )
 from .user_display import user_display_name
+from .setlist_forms import SetlistDetailsForm
 
 
 def _staff_required(view_func):
@@ -1181,23 +1183,69 @@ def _save_site_settings(request, site):
     site.song_api_key = request.POST.get('song_api_key', '').strip()
     site.spotify_client_id = request.POST.get('spotify_client_id', '').strip()
     site.spotify_client_secret = request.POST.get('spotify_client_secret', '').strip()
-    site.save()
+    site.save(update_fields=['song_api_key', 'spotify_client_id', 'spotify_client_secret'])
 
 
 @_staff_required
+@sensitive_post_parameters('client_secret', 'spotify_client_secret', 'song_api_key')
+@sensitive_variables()
 def admin_home(request):
+    from booking.permissions import can_manage_connections
+    from calendar_integrations.forms import CalendarOAuthClientForm
     site = SiteSettings.load()
+    calendar_form = None
     success = None
     if request.method == 'POST':
-        _save_site_settings(request, site)
-        success = 'Settings saved.'
+        if request.POST.get('action') == 'calendar_oauth':
+            calendar_form = save_calendar_oauth(request, site)
+            if calendar_form is None:
+                return redirect(reverse('admin_home') + '#calendar-oauth')
+        else:
+            _save_site_settings(request, site)
+            success = 'Settings saved.'
+    from booking.connection_views import connection_context
+    connections = connection_context(request.active_group) if can_manage_connections(request.user, request.active_group) else {}
     return render(request, 'player/admin_home.html', {
+        'booking_connections': connections,
+        'calendar_oauth_form': calendar_form if calendar_form is not None else CalendarOAuthClientForm(site=site),
         'site': site,
         'groups': Group.objects.prefetch_related('memberships__user'),
         'users': User.objects.order_by('username'),
         'success': success,
         'nav_active': 'settings',
     })
+
+
+@sensitive_variables()
+@transaction.atomic
+def save_calendar_oauth(request, site):
+    from bandmate.credential_vault import seal, VaultUnavailable
+    from calendar_integrations.forms import CalendarOAuthClientForm
+    from calendar_integrations.models import GoogleOAuthState
+    SiteSettings.objects.filter(pk=site.pk).update(calendar_oauth_client_id=F('calendar_oauth_client_id'))
+    site.refresh_from_db()
+    form = CalendarOAuthClientForm(request.POST, site=site)
+    if not form.is_valid():
+        return form
+    data = form.cleaned_data
+    try:
+        secret = site.calendar_oauth_secret_ciphertext
+        if data['client_secret'] or not secret:
+            secret = seal(None, 'calendar-oauth-client', data['client_secret'] or form.client.token_parameters()['client_secret'])
+    except VaultUnavailable:
+        form.add_error(None, 'Configure the credential vault before saving the OAuth client.')
+        return form
+    site.calendar_oauth_client_id = data['client_id']
+    site.calendar_oauth_redirect_uri = data['redirect_uri']
+    site.calendar_oauth_secret_ciphertext = secret
+    site.save(update_fields=['calendar_oauth_client_id', 'calendar_oauth_redirect_uri', 'calendar_oauth_secret_ciphertext'])
+    if (data['client_secret'] or data['client_id'] != form.client.client_id
+            or data['redirect_uri'] != form.client.redirect_uri):
+        GoogleOAuthState.objects.exclude(verifier_ciphertext='').update(consumed=True, verifier_ciphertext='')
+    from .group_permissions import audit
+    if request.active_group:
+        audit(request.active_group, request.user, 'calendar.oauth.client_updated')
+    return None
 
 
 @_staff_required
@@ -1382,115 +1430,35 @@ def admin_settings(request):
 
 @login_required
 def calendar_view(request):
-    sources = list(CalendarSource.objects.filter(
-        group=request.active_group, is_enabled=True).order_by('name'))
-    now = timezone.localtime()
+    from booking.presentation import milestones
+    from calendar_integrations.models import CalendarWriteOperation, GroupCalendarRole
+    from calendar_integrations.presentation import calendar_data
+    from .group_permissions import member_of, role_for
+
+    now = timezone.now()
     range_start = now - timedelta(days=90)
     range_end = now + timedelta(days=540)
-    events = list(
-        CalendarEvent.objects
-        .filter(source__in=sources, ends_at__gte=range_start,
-                starts_at__lte=range_end)
-        .select_related('source')
-        .order_by('starts_at', 'title')
-    )
-
-    source_data = [
-        {
-            'id': f'ics:{source.pk}',
-            'kind': 'ics', 'mode': 'Read-only',
-            'name': source.name,
-            'color': source.color,
-            'last_synced_at': (
-                timezone.localtime(source.last_synced_at).isoformat()
-                if source.last_synced_at else ''
-            ),
-            'last_error': source.last_error,
-        }
-        for source in sources
-    ]
-    event_data = [
-        {
-            'id': f'ics:{event.pk}',
-            'source_id': f'ics:{event.source_id}',
-            'source_name': event.source.name,
-            'color': event.source.color,
-            'title': event.title,
-            'start': timezone.localtime(event.starts_at).isoformat(),
-            'end': timezone.localtime(event.ends_at).isoformat(),
-            'all_day': event.is_all_day,
-            'location': event.location,
-            'description': event.description,
-            'url': reverse('calendar_events:detail', args=['ics', event.pk]),
-        }
-        for event in events
-    ]
-    from calendar_integrations.presentation import calendar_data
-    extra_sources, extra_events, can_create = calendar_data(request.user, request.active_group, range_start, range_end)
-    from booking.presentation import milestones
+    source_data, event_data = calendar_data(
+        request.user, request.active_group, range_start, range_end)
     booking_sources, booking_events = milestones(request.user, request.active_group, range_start, range_end)
-    extra_sources += booking_sources
-    extra_events += booking_events
-    source_data.extend(extra_sources)
-    event_data.extend(extra_events)
-    from calendar_integrations.models import CalendarWriteOperation
-    from .group_permissions import member_of
-    recent_changes = CalendarWriteOperation.objects.filter(group=request.active_group).order_by('-created_at')[:10] if member_of(request.user, request.active_group) else []
+    recent_changes = CalendarWriteOperation.objects.filter(
+        group=request.active_group).order_by('-created_at')[:10] if member_of(request.user, request.active_group) else []
     return render(request, 'player/calendar.html', {
-        'can_create_events': can_create,
         'recent_calendar_changes': recent_changes,
-        'calendar_sources': source_data,
-        'calendar_events': event_data,
-        'can_manage_calendars': GroupMembership.objects.filter(
-            group=request.active_group, user=request.user).exists(),
+        'calendar_sources': source_data + booking_sources,
+        'calendar_events': event_data + booking_events,
+        'can_manage_calendars': role_for(GroupCalendarRole, request.user, request.active_group) == GroupCalendarRole.Role.MANAGER,
         'nav_active': 'calendar',
     })
 
 
 @login_required
+@require_GET
 def calendar_sources(request):
-    if not GroupMembership.objects.filter(
-        group=request.active_group, user=request.user
-    ).exists():
-        raise Http404
+    from calendar_integrations.permissions import require_calendar_manager
 
-    success = None
-    if request.method == 'POST':
-        source_ids = request.POST.getlist('calendar_id')
-        names = request.POST.getlist('calendar_name')
-        urls = request.POST.getlist('calendar_url')
-        colors = request.POST.getlist('calendar_color')
-        saved_ids = []
-        for index, raw_url in enumerate(urls):
-            ics_url = raw_url.strip()
-            if not ics_url:
-                continue
-            source_id = source_ids[index].strip() if index < len(source_ids) else ''
-            source = None
-            if source_id.isdigit():
-                source = CalendarSource.objects.filter(
-                    pk=int(source_id), group=request.active_group).first()
-            if not source:
-                source = CalendarSource(group=request.active_group)
-            name = names[index].strip() if index < len(names) else ''
-            color = colors[index].strip() if index < len(colors) else ''
-            source.name = name or f'Calendar {len(saved_ids) + 1}'
-            source.ics_url = ics_url
-            source.color = color or '#4a9eff'
-            source.is_enabled = True
-            source.save()
-            saved_ids.append(source.pk)
-
-        CalendarSource.objects.filter(group=request.active_group).exclude(
-            pk__in=saved_ids).delete()
-        success = 'Calendar sources saved. Events will refresh on the next scheduled sync.'
-
-    return render(request, 'player/calendar_sources.html', {
-        'calendar_entries': CalendarSource.objects.filter(
-            group=request.active_group).order_by('name'),
-        'success': success,
-        'nav_active': 'calendar',
-    })
+    require_calendar_manager(request.user, request.active_group)
+    return redirect('calendar_integrations:sources')
 
 
 def attributions(request):
@@ -1995,142 +1963,90 @@ def spotify_track_search_api(request):
         return JsonResponse({'results': []})
 
 
-@login_required
-def setlist_create(request):
-    songs = _group_catalog_songs(request.active_group, statuses=('active',))
-    allowed_song_names = {song['name'] for song in songs}
-    error = None
-    if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
-        date = request.POST.get('date', '').strip() or None
-        song_names = request.POST.getlist('songs')
-        if not name:
-            error = 'Setlist name is required.'
-        elif not song_names:
-            error = 'Add at least one song.'
-        elif any(
-            song_name != BREAK_SENTINEL and song_name not in allowed_song_names
-            for song_name in song_names
-        ):
-            error = 'Only Ready to Play songs can be added to a setlist.'
-        else:
-            seen = set()
-            deduped = []
-            for sn in song_names:
-                if sn == BREAK_SENTINEL or sn not in seen:
-                    deduped.append(sn)
-                    if sn != BREAK_SENTINEL:
-                        seen.add(sn)
-            sl = Setlist.objects.create(
-                name=name, date=date, owner=request.user, group=request.active_group)
-            for i, sn in enumerate(deduped):
-                is_break = sn == BREAK_SENTINEL
-                SetlistEntry.objects.create(
-                    setlist=sl, song_name='' if is_break else sn,
-                    position=i, is_break=is_break,
-                )
-            return redirect('setlist_list')
-
-    return render(request, 'player/setlist_form.html', {
-        'form_title': 'New Setlist',
-        'available_songs': songs,
-        'selected_songs': request.POST.getlist('songs') if request.method == 'POST' else [],
-        'form_name': request.POST.get('name', '') if request.method == 'POST' else '',
-        'form_date': request.POST.get('date', '') if request.method == 'POST' else '',
-        'error': error,
-    })
+def setlist_entries(setlist, song_names):
+    seen = set()
+    entries = []
+    for name in song_names:
+        if name == BREAK_SENTINEL or name not in seen:
+            is_break = name == BREAK_SENTINEL
+            entries.append(SetlistEntry(setlist=setlist, song_name='' if is_break else name,
+                position=len(entries), is_break=is_break))
+            seen.add(name)
+    setlist.entries.all().delete()
+    SetlistEntry.objects.bulk_create(entries)
 
 
-@login_required
-def setlist_edit(request, setlist_id: int):
-    sl = get_object_or_404(Setlist, pk=setlist_id, group=request.active_group)
-    if sl.owner != request.user and not request.user.is_staff:
-        raise Http404
-    songs = _group_catalog_songs(request.active_group, statuses=('active',))
+def setlist_form(request, sl=None):
+    from booking.services.records import lock_band
+
+    group = request.active_group
+    songs = _group_catalog_songs(group, statuses=('active',))
     active_names = {song['name'] for song in songs}
-    current_names = set(sl.entries.filter(is_break=False).values_list('song_name', flat=True))
-    for song in _group_catalog_songs(request.active_group, statuses=('retired',)):
-        if song['name'] in current_names and song['name'] not in active_names:
-            songs.append(song)
-    allowed_song_names = {song['name'] for song in songs}
-    error = None
-    success = None
-
-    if request.method == 'POST':
-        name = request.POST.get('name', '').strip()
-        date = request.POST.get('date', '').strip() or None
-        song_names = request.POST.getlist('songs')
-        if not name:
-            error = 'Setlist name is required.'
-        elif not song_names:
-            error = 'Add at least one song.'
-        elif any(
-            song_name != BREAK_SENTINEL and song_name not in allowed_song_names
-            for song_name in song_names
-        ):
-            error = 'Only Ready to Play songs can be added to this setlist.'
-        else:
-            seen = set()
-            deduped = []
-            for sn in song_names:
-                if sn == BREAK_SENTINEL or sn not in seen:
-                    deduped.append(sn)
-                    if sn != BREAK_SENTINEL:
-                        seen.add(sn)
-            sl.name = name
-            sl.date = date
-            sl.save()
-            sl.entries.all().delete()
-            for i, sn in enumerate(deduped):
-                is_break = sn == BREAK_SENTINEL
-                SetlistEntry.objects.create(
-                    setlist=sl, song_name='' if is_break else sn,
-                    position=i, is_break=is_break,
-                )
-            success = 'Setlist saved.'
-
     current_songs = []
-    for entry in sl.entries.order_by('position'):
-        current_songs.append(BREAK_SENTINEL if entry.is_break else entry.song_name)
-
+    if sl:
+        current_songs = [BREAK_SENTINEL if entry.is_break else entry.song_name for entry in sl.entries.order_by('position')]
+        songs += [song for song in _group_catalog_songs(group, statuses=('retired',))
+                  if song['name'] in current_songs and song['name'] not in active_names]
+    allowed_song_names = {song['name'] for song in songs}
+    error = success = None
+    selected_songs = current_songs
+    initial = {'name': '' if sl and sl.use_gig_name else sl.name if sl else '',
+        'date': sl.date if sl else None, 'gig': sl.gig_id if sl else request.GET.get('gig', '')}
+    form = SetlistDetailsForm(group=group, setlist=sl, initial=initial)
+    form_name, form_date = initial['name'], initial['date'].isoformat() if initial['date'] else ''
+    selected_gig = str(initial['gig'] or '')
+    if request.method == 'POST':
+        selected_songs = request.POST.getlist('songs')
+        form_name, form_date = request.POST.get('name', ''), request.POST.get('date', '')
+        data = request.POST.copy()
+        selected_gig = data.setdefault('gig', str(sl.gig_id or '') if sl else '')
+        with transaction.atomic():
+            lock_band(group)
+            form = SetlistDetailsForm(data, group=group, setlist=sl)
+            if not form.is_valid():
+                error = ' '.join(message for errors in form.errors.values() for message in errors)
+            elif not selected_songs:
+                error = 'Add at least one song.'
+            elif any(name != BREAK_SENTINEL and name not in allowed_song_names for name in selected_songs):
+                error = 'Only Ready to Play songs can be added to this setlist.'
+            else:
+                values = form.setlist_values()
+                if sl is None:
+                    sl = Setlist.objects.create(owner=request.user, group=group, **values)
+                    setlist_entries(sl, selected_songs)
+                    return redirect('setlist_list')
+                for field, value in values.items():
+                    setattr(sl, field, value)
+                sl.save()
+                setlist_entries(sl, selected_songs)
+                form_name = '' if sl.use_gig_name else sl.name
+                form_date = sl.date.isoformat() if sl.date else ''
+                success = 'Setlist saved.'
     return render(request, 'player/setlist_form.html', {
-        'form_title': f'Edit – {sl.name}',
+        'form_title': f'Edit – {sl.name}' if sl else 'New Setlist',
         'setlist': sl,
         'available_songs': songs,
-        'selected_songs': request.POST.getlist('songs') if request.method == 'POST' and error else current_songs,
-        'form_name': request.POST.get('name', sl.name) if request.method == 'POST' and error else sl.name,
-        'form_date': (
-            request.POST.get('date', '') if request.method == 'POST' and error
-            else (sl.date if isinstance(sl.date, str) else sl.date.isoformat() if sl.date else '')
-        ),
+        'selected_songs': selected_songs,
+        'form_name': form_name,
+        'form_date': form_date,
+        'gigs': form.fields['gig'].queryset,
+        'selected_gig': selected_gig,
         'error': error,
         'success': success,
     })
 
 
 @login_required
-@require_POST
-def setlist_details_update(request, setlist_id: int):
+def setlist_create(request):
+    return setlist_form(request)
+
+
+@login_required
+def setlist_edit(request, setlist_id: int):
     sl = get_object_or_404(Setlist, pk=setlist_id, group=request.active_group)
-    if sl.owner != request.user and not request.user.is_staff:
+    if sl.owner_id != request.user.pk and not request.user.is_staff:
         raise Http404
-
-    name = request.POST.get('name', '').strip()
-    date_value = request.POST.get('date', '').strip()
-    if not name:
-        error = quote('Setlist title is required.')
-        return redirect(f'{reverse("setlist_player", args=[sl.pk])}?details_error={error}')
-
-    try:
-        parsed_date = date.fromisoformat(date_value) if date_value else None
-    except ValueError:
-        error = quote('Enter a valid setlist date.')
-        return redirect(f'{reverse("setlist_player", args=[sl.pk])}?details_error={error}')
-
-    sl.name = name
-    sl.date = parsed_date
-    sl.save(update_fields=['name', 'date', 'updated_at'])
-    return redirect('setlist_player', setlist_id=sl.pk)
+    return setlist_form(request, sl)
 
 
 @login_required
@@ -2182,7 +2098,6 @@ def setlist_player(request, setlist_id: int):
         'booking_gigs': gig_links(request.user, request.active_group, setlist=sl),
         'setlist_items': setlist_items,
         'can_edit_setlist': sl.owner == request.user or request.user.is_staff,
-        'details_error': request.GET.get('details_error', ''),
         'spotify_configured': bool(_spotify_config()[0] and _spotify_config()[1]),
         'instrument_categories': [
             category for category in TRACK_CATEGORY_ORDER

@@ -19,11 +19,12 @@ from django.urls import reverse
 from django.utils import timezone
 from bandmate.credential_vault import seal, unseal, VaultUnavailable
 from bandmate.log_filters import OAuthQueryRedactor
-from calendar_integrations.models import CalendarGoogleAccount
+from calendar_integrations.models import CalendarGoogleAccount, GroupCalendarRole
 from calendar_integrations.services.google import ProviderError
 from player.models import Group, GroupMembership
 from .models import (BookingSettings, BookingMembershipRole, BookingOpenAICredential,
-                     BookingGmailConnection, GmailOAuthState, BookingJob, BookingAIUsage, BookingBudgetReservation)
+                     BookingGmailConnection, BookingProviderCredential, GmailOAuthState, BookingJob,
+                     BookingAIUsage, BookingBudgetReservation)
 from .services.jobs import enqueue, process_batch
 from .services.connections import GMAIL_READ_SCOPE, test_openai, test_gmail
 from .services.budgets import reserve, begin, release, settle, BudgetPaused
@@ -34,7 +35,7 @@ class BookingConnectionTests(TestCase):
     def setUpTestData(cls):
         cls.a = Group.objects.create(name='Band A')
         cls.b = Group.objects.create(name='Band B')
-        cls.manager = User.objects.create_user('connection-manager')
+        cls.manager = User.objects.create_user('connection-manager', is_staff=True)
         cls.viewer = User.objects.create_user('connection-viewer')
         cls.staff = User.objects.create_user('connection-staff', is_staff=True)
         for group in [cls.a, cls.b]:
@@ -52,8 +53,6 @@ class BookingConnectionTests(TestCase):
         self.key_file.write_bytes(Fernet.generate_key() + b'\n')
         self.key_file.chmod(0o600)
         config = override_settings(BANDMATE_SECRET_KEY_FILE=str(self.key_file), BOOKING_OPENAI_MODELS=('test-model',),
-            GMAIL_OAUTH_CLIENT_ID='gmail-client', GMAIL_OAUTH_CLIENT_SECRET='gmail-secret',
-            GMAIL_OAUTH_REDIRECT_URI='https://bandmate.example/booking/gmail/callback/',
             GOOGLE_CALENDAR_CLIENT_ID='different-calendar-client')
         config.enable()
         self.addCleanup(config.disable)
@@ -70,15 +69,26 @@ class BookingConnectionTests(TestCase):
         return BookingOpenAICredential.objects.create(group=group, key_ciphertext=seal(group.pk, 'booking-openai', secret),
             fingerprint='fingerprint-' + str(group.pk), test_status='succeeded', available_models=['test-model'])
 
+    def oauth_client(self, group, **overrides):
+        return {
+            'oauth_client_id': 'gmail-client' if group == self.a else 'gmail-client-b',
+            'oauth_secret_ciphertext': seal(group.pk, 'gmail-oauth-client', f'client-secret-{group.pk}'),
+            'oauth_redirect_uri': 'https://bandmate.example/booking/gmail/callback/',
+            **overrides,
+        }
+
     def gmail(self, group=None, mailbox='band@example.com'):
         group = group or self.a
         return BookingGmailConnection.objects.create(group=group, mailbox=mailbox, is_connected=True,
-            refresh_ciphertext=seal(group.pk, 'gmail-refresh', 'refresh-' + str(group.pk)), granted_scopes=[GMAIL_READ_SCOPE])
+            refresh_ciphertext=seal(group.pk, 'gmail-refresh', 'refresh-' + str(group.pk)),
+            granted_scopes=[GMAIL_READ_SCOPE], **self.oauth_client(group))
 
     def job(self, credential, kind='openai_test', key=None):
         return enqueue(credential.group, self.manager, kind, key or uuid.uuid4(), credential.generation)
 
     def oauth(self):
+        group = Group.objects.get(pk=self.client.session['active_group_id'])
+        BookingGmailConnection.objects.get_or_create(group=group, defaults=self.oauth_client(group))
         response = self.client.post(reverse('booking:gmail_connect'), {'consent': 'read_profile'})
         self.assertEqual(response.status_code, 302)
         return parse_qs(urlparse(response.url).query)
@@ -141,13 +151,17 @@ class BookingConnectionTests(TestCase):
         self.assertEqual(client.post(reverse('booking:remove_key')).status_code, 403)
 
     def test_policy_allowlist_positive_limits_and_tenant_fields(self):
+        unvalidated = self.client.post(reverse('booking:connections'), {'action': 'policy', 'ai_enabled': 'on'})
+        self.assertContains(unvalidated, 'Validate the saved API key')
+        key = self.credential()
+        BookingOpenAICredential.objects.filter(pk=key.pk).update(test_status='succeeded', available_models=['test-model'])
         response = self.client.post(reverse('booking:connections'), {'action': 'policy', 'ai_enabled': 'on',
             'ai_model': 'unapproved', 'monthly_budget_usd': 1, 'daily_request_limit': 2, 'max_output_tokens': 1000})
         self.assertContains(response, 'Select a valid choice')
         response = self.client.post(reverse('booking:connections'), {'action': 'policy', 'ai_enabled': 'on',
             'ai_model': 'test-model', 'monthly_budget_usd': 0, 'daily_request_limit': 2, 'max_output_tokens': 1000})
         self.assertContains(response, 'positive cost and request limits')
-        self.client.post(reverse('booking:connections'), {'action': 'policy', 'group': self.b.pk, 'enabled': '',
+        self.client.post(reverse('booking:connections'), {'action': 'policy', 'group': self.b.pk, 'enabled': '', 'ai_enabled': 'on',
             'ai_model': 'test-model', 'monthly_budget_usd': '2.5', 'daily_request_limit': 5, 'max_output_tokens': 1000})
         self.assertTrue(BookingSettings.objects.get(group=self.a).enabled)
         self.assertEqual(BookingSettings.objects.get(group=self.a).monthly_budget_usd, Decimal('2.5'))
@@ -184,6 +198,35 @@ class BookingConnectionTests(TestCase):
         self.assertEqual(BookingJob.objects.get().status, 'succeeded')
         self.assertEqual(self.client.post(reverse('booking:test_connection', args=['openai']), {'operation_key': 'bad'}).status_code, 400)
 
+    def test_inline_openai_check_reuses_active_job_across_distinct_clicks(self):
+        self.credential()
+        self.gmail()
+        url = reverse('booking:test_connection', args=['openai'])
+        with patch('booking.services.connections.http_json', return_value={'data': [{'id': 'test-model'}]}) as http:
+            first, second = [
+                self.client.post(url, {'operation_key': uuid.uuid4()}, HTTP_ACCEPT='application/json').json()
+                for _ in range(2)
+            ]
+            self.assertEqual(first['url'], second['url'])
+            self.assertEqual(first['status'], 'pending')
+            self.assertEqual(BookingJob.objects.count(), 1)
+            page = self.client.get(reverse('admin_home'))
+            self.assertContains(page, 'data-status-url="' + first['url'] + '"')
+            html = page.content.decode()
+            self.assertLess(html.index('Spotify Integration'), html.index('<h2>OpenAI</h2>'))
+            self.assertLess(html.index('Save encrypted key'), html.index('Test key connection'))
+            self.assertLess(html.index('Test key connection'), html.index('Remove key and disable AI'))
+            self.job(BookingGmailConnection.objects.get(group=self.a), kind='gmail_test')
+            process_batch(openai_only=True)
+            http.assert_called_once()
+        status = self.client.get(first['url'])
+        self.assertEqual(status['Cache-Control'], 'no-store')
+        self.assertEqual(status.json()['status'], 'succeeded')
+        self.assertEqual(status.json()['models'], ['test-model'])
+        self.assertEqual(BookingJob.objects.get(kind='gmail_test').status, 'pending')
+        self.login(group=self.b)
+        self.assertEqual(self.client.get(first['url']).status_code, 404)
+
     def test_disabled_or_revoked_manager_or_rotated_key_blocks_queued_checks(self):
         credential = self.credential()
         for reason in ['disabled', 'role', 'inactive', 'rotated']:
@@ -191,7 +234,7 @@ class BookingConnectionTests(TestCase):
             if reason == 'disabled':
                 BookingSettings.objects.filter(group=self.a).update(enabled=False)
             elif reason == 'role':
-                BookingMembershipRole.objects.filter(membership__group=self.a, membership__user=self.manager).update(role='booking_viewer')
+                User.objects.filter(pk=self.manager.pk).update(is_staff=False)
             elif reason == 'inactive':
                 User.objects.filter(pk=self.manager.pk).update(is_active=False)
             else:
@@ -202,7 +245,7 @@ class BookingConnectionTests(TestCase):
             job.refresh_from_db()
             self.assertEqual(job.status, 'failed')
             BookingSettings.objects.filter(group=self.a).update(enabled=True)
-            BookingMembershipRole.objects.filter(membership__group=self.a, membership__user=self.manager).update(role='booking_manager')
+            User.objects.filter(pk=self.manager.pk).update(is_staff=True)
             User.objects.filter(pk=self.manager.pk).update(is_active=True)
 
     def test_retry_backoff_and_failure_isolation(self):
@@ -227,6 +270,16 @@ class BookingConnectionTests(TestCase):
             process_batch(); process_batch()
             http.assert_called_once()
         self.assertEqual(BookingAIUsage.objects.count(), 1)
+
+    def test_gmail_suggests_only_the_active_bands_google_calendar_account(self):
+        CalendarGoogleAccount.objects.create(group=self.a, email='calendar@example.com', is_connected=True)
+        CalendarGoogleAccount.objects.create(group=self.b, email='other@example.com', is_connected=True)
+        self.assertNotIn('login_hint', self.oauth())
+        membership = GroupMembership.objects.get(group=self.a, user=self.manager)
+        GroupCalendarRole.objects.create(membership=membership, role=GroupCalendarRole.Role.MANAGER)
+        params = self.oauth()
+        self.assertEqual(params['login_hint'], ['calendar@example.com'])
+        self.assertEqual(params['scope'], [GMAIL_READ_SCOPE])
 
     def test_gmail_separate_pkce_single_use_encryption_and_identity(self):
         params = self.oauth()
@@ -271,6 +324,118 @@ class BookingConnectionTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertNotContains(response, 'Band B', status_code=400)
         self.assertFalse(BookingGmailConnection.objects.get(group=self.a).is_connected)
+
+    @override_settings(GMAIL_OAUTH_CLIENT_ID='legacy-global-id', GMAIL_OAUTH_CLIENT_SECRET='legacy-global-secret')
+    def test_gmail_setup_explains_missing_client_without_starting_oauth(self):
+        page = self.client.get(reverse('booking:connections'))
+        self.assertContains(page, 'Gmail setup is required')
+        self.assertNotContains(page, 'type="submit">Connect Gmail')
+        response = self.client.post(reverse('booking:gmail_connect'), {'consent': 'read_profile'})
+        self.assertRedirects(response, reverse('booking:connections'))
+        self.assertFalse(GmailOAuthState.objects.exists())
+
+    @override_settings(DEBUG=True)
+    def test_gmail_local_development_redirect(self):
+        BookingGmailConnection.objects.create(group=self.a, **self.oauth_client(
+            self.a, oauth_redirect_uri='http://127.0.0.1:8000/booking/gmail/callback/'))
+        response = self.client.post(reverse('booking:gmail_connect'), {'consent': 'read_profile'})
+        self.assertEqual(parse_qs(urlparse(response.url).query)['redirect_uri'],
+            ['http://127.0.0.1:8000/booking/gmail/callback/'])
+
+    def test_gmail_client_settings_are_admin_only_encrypted_and_per_band(self):
+        action = reverse('booking:connections')
+        settings_page = reverse('admin_home')
+        first_client = {
+            'action': 'gmail_oauth', 'generation': 0, 'client_id': 'oauth-client-a',
+            'client_secret': 'never-render-client-secret-a',
+            'redirect_uri': 'https://a.example/booking/gmail/callback/',
+        }
+        self.login(self.viewer)
+        self.assertEqual(self.client.post(action, first_client).status_code, 404)
+        self.assertFalse(BookingGmailConnection.objects.exists())
+
+        other = self.gmail(self.b, mailbox='other@example.com')
+        self.login()
+        self.assertRedirects(self.client.post(action, first_client), settings_page + '#booking-connections')
+        connection = BookingGmailConnection.objects.get(group=self.a)
+        page = self.client.get(settings_page)
+        self.assertContains(page, first_client['client_id'])
+        self.assertContains(page, first_client['redirect_uri'])
+        self.assertNotContains(page, first_client['client_secret'])
+        self.assertNotContains(page, other.oauth_client_id)
+        self.assertEqual(unseal(self.a.pk, 'gmail-oauth-client', connection.oauth_secret_ciphertext),
+            first_client['client_secret'])
+        self.assertNotEqual(connection.oauth_secret_ciphertext, first_client['client_secret'])
+
+        for group, expected_id, expected_uri in [
+            (self.a, first_client['client_id'], first_client['redirect_uri']),
+            (self.b, other.oauth_client_id, other.oauth_redirect_uri),
+        ]:
+            self.login(group=group)
+            params = self.oauth()
+            self.assertEqual(params['client_id'], [expected_id])
+            self.assertEqual(params['redirect_uri'], [expected_uri])
+            self.assertNotIn('client_secret', params)
+
+    @override_settings(BOOKING_GEOCODER='', BOOKING_OPENCAGE_KEY='', BOOKING_PROVIDER_DAILY_LIMIT=0,
+        BOOKING_PROVIDER_BAND_DAILY_LIMIT=0)
+    def test_admin_saved_opencage_key_is_used_by_worker_and_kept_per_band(self):
+        from .services.research_jobs import new_preview, confirm_preview
+        key = 'test-opencage-never-render'
+        settings_url = reverse('booking:connections')
+        data = {'action': 'opencage', 'api_key': key, 'daily_limit': 5, 'generation': 0}
+        self.login(self.viewer)
+        self.assertEqual(self.client.post(settings_url, data).status_code, 404)
+        self.login()
+        self.assertEqual(self.client.post(settings_url, data).status_code, 302)
+        credential = BookingProviderCredential.objects.get(group=self.a, provider='opencage')
+        self.assertEqual(unseal(self.a.pk, 'booking-provider-opencage', credential.key_ciphertext), key)
+        page = self.client.get(reverse('admin_home'))
+        self.assertContains(page, 'Save OpenCage settings')
+        self.assertNotContains(page, key)
+        with self.assertRaisesMessage(ProviderError, 'provider_not_configured'):
+            new_preview(self.b, self.manager, 'geocode', {'query': 'Portland'})
+        run = new_preview(self.a, self.manager, 'geocode', {'query': 'Portland'})
+        confirm_preview(self.a, self.manager, run.pk)
+        with patch('booking.services.providers.provider_json', return_value={'status': {'code': 200}, 'results': []}) as lookup:
+            process_batch(review_ai=True)
+        self.assertEqual(parse_qs(urlparse(lookup.call_args.args[0]).query)['key'], [key])
+        run.refresh_from_db()
+        self.assertEqual(run.status, 'succeeded')
+
+    def test_admin_model_pricing_overrides_environment_for_one_band(self):
+        from .services.extraction import pricing
+        credential = self.credential()
+        self.assertEqual(self.client.post(reverse('booking:connections'), {
+            'action': 'model_pricing', 'models': 'new-model, 1.25, 2, current-prices'}).status_code, 302)
+        config = BookingSettings.objects.get(group=self.a)
+        self.assertFalse(config.ai_enabled)
+        self.assertIsNone(BookingSettings.objects.get(group=self.b).ai_model_pricing)
+        config.ai_model = 'new-model'
+        self.assertEqual(pricing(config)['input'], '1.25')
+        with patch('booking.services.connections.http_json', return_value={
+                'data': [{'id': 'test-model'}, {'id': 'new-model'}]}):
+            self.assertEqual(test_openai(self.job(credential)), ['new-model'])
+
+    def test_changing_gmail_client_settings_requires_reconnecting(self):
+        connection = self.gmail()
+        params = self.oauth()
+        action = reverse('booking:connections')
+        changed = {
+            'action': 'gmail_oauth', 'generation': connection.generation,
+            'client_id': connection.oauth_client_id, 'client_secret': '',
+            'redirect_uri': 'https://replacement.example/booking/gmail/callback/',
+        }
+        self.assertEqual(self.client.post(action, changed).status_code, 302)
+        connection.refresh_from_db()
+        self.assertFalse(connection.is_connected)
+        self.assertFalse(connection.refresh_ciphertext)
+        self.assertIsNone(connection.mailbox)
+        self.assertTrue(connection.oauth_secret_ciphertext)
+        self.assertEqual(self.callback(params).status_code, 400)
+        self.assertContains(self.client.post(action, changed), 'Gmail settings changed')
+        changed.update(generation=connection.generation, client_id='different-client')
+        self.assertContains(self.client.post(action, changed), 'Enter the secret for this OAuth client ID.')
 
     def test_gmail_disconnect_clears_authorization_and_invalidates_queued_work(self):
         connection = self.gmail()
@@ -326,6 +491,7 @@ class BookingConnectionTests(TestCase):
         credential.refresh_from_db(); gmail.refresh_from_db()
         self.assertTrue(unseal(self.a.pk, 'booking-openai', credential.key_ciphertext).startswith('sk-'))
         self.assertTrue(unseal(self.a.pk, 'gmail-refresh', gmail.refresh_ciphertext).startswith('refresh-'))
+        self.assertEqual(unseal(self.a.pk, 'gmail-oauth-client', gmail.oauth_secret_ciphertext), f'client-secret-{self.a.pk}')
         state = GmailOAuthState.objects.get()
         self.assertTrue(unseal(self.a.pk, 'gmail-pkce', state.verifier_ciphertext))
         record = logging.LogRecord('django.server', 20, '', 0, 'GET /booking/gmail/callback/?code=SECRET&state=NONCE HTTP/1.1', (), None)

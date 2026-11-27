@@ -11,7 +11,19 @@ from booking.models import BookingJob, BookingOpenAICredential, BookingGmailConn
 from .connections import authorized, test_openai, test_gmail
 
 
+def openai_active_checks(group):
+    return BookingJob.objects.filter(group=group, kind=BookingJob.Kind.OPENAI_TEST,
+        status__in=['pending', 'processing'])
+
+
+@transaction.atomic
 def enqueue(group, actor, kind, key, generation):
+    if kind == BookingJob.Kind.OPENAI_TEST:
+        from .records import lock_band
+        lock_band(group)
+        active = openai_active_checks(group).first()
+        if active:
+            return active
     job, created = BookingJob.objects.get_or_create(group=group, idempotency_key=key, defaults={
         'actor': actor, 'kind': kind, 'credential_generation': generation, 'run_after': timezone.now()})
     if job.actor_id != actor.pk or job.kind != kind or job.credential_generation != generation:
@@ -21,12 +33,19 @@ def enqueue(group, actor, kind, key, generation):
     return job
 
 
-def process_batch():
+def process_batch(*, openai_only=False, review_ai=False):
     now = timezone.now()
     # Send jobs recover only into reconciliation; their durable started state
     # prevents a second remote send after an expired worker lease.
     eligible = Q(status='pending', run_after__lte=now) | Q(status='processing', lease_until__lt=now)
-    ids = list(BookingJob.objects.filter(eligible).order_by('run_after', 'pk').values_list('pk', flat=True)[:settings.BOOKING_JOB_BATCH_SIZE])
+    jobs = BookingJob.objects.filter(eligible)
+    if review_ai:
+        from .ai_research import AI_RESEARCH_KINDS
+        jobs = jobs.filter(kind__in=(BookingJob.Kind.OPENAI_TEST, BookingJob.Kind.GEOCODE, BookingJob.Kind.WEB_SEARCH, BookingJob.Kind.WEB_DISCOVERY,
+            *AI_RESEARCH_KINDS))
+    elif openai_only:
+        jobs = jobs.filter(kind=BookingJob.Kind.OPENAI_TEST)
+    ids = list(jobs.order_by('run_after', 'pk').values_list('pk', flat=True)[:settings.BOOKING_JOB_BATCH_SIZE])
     for pk in ids:
         if not BookingJob.objects.filter(eligible, pk=pk).update(status='processing',
                 attempts=F('attempts') + 1, lease_until=now + timedelta(minutes=5)):

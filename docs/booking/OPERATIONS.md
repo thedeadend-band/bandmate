@@ -7,22 +7,23 @@ checks, approved Gmail/public-URL/search/geocoding/AI research, explicit sends,
 uncertain-delivery reconciliation and approved conversation reads.
 `booking_worker --once` processes one bounded batch; the long-running worker
 checks every 30 seconds. `booking_check` is read-only and prints no secrets.
-`booking_enqueue_due` enqueues explicitly approved periodic public-URL revisits and
-purges expired email content, including for Booking-disabled bands. It makes no
-provider calls. No recurring source is enabled by default; Gmail requires fresh
-preview/approval per run. See [research limits/recovery](RESEARCH_AND_RECORDS.md).
+`booking_enqueue_due` advances AI schedules saved by a band admin under
+**Booking → Jobs → Automated Runs** and purges expired imported email, including
+for Booking-disabled bands. The Booking worker performs provider calls. One cycle
+runs Peer Search, Location Search, and Opportunity Search in order, with a third
+of the cycle's dollar limit available for each search. Automation starts off.
 
 Search/geocoding require operator credentials and nonzero global/per-band quotas;
 AI requires reviewed model pricing plus the band's tested key and budget settings.
 See [discovery provider setup](DISCOVERY_PROVIDERS.md). Never reset a started AI
 reservation or retry an uncertain paid request: reconcile actual provider usage
-before adjusting retained reservations. AI requests are not scheduled or retried
-automatically. Input counting and inference both require the approved disclosure.
+before adjusting retained reservations. Scheduled cycles authorize public research
+through the saved schedule. Gmail requires approval for each run.
 
 `sync_google_calendars` now executes real sync and explicitly queued event writes.
-It has an independent lock/timer and works while Booking is OFF. Account-list
-refreshes are explicit; selected enabled calendars sync on the timer. Ordinary
-pages do not sync Google or ICS. Keep the existing ICS timer enabled for ICS.
+It has an independent lock/timer and works while Booking is OFF. Calendar selection starts after Google consent. Selected calendars sync on the
+Google timer, and ordinary pages read the local cache. The legacy feed timer
+is disabled during upgrades.
 
 Do not enable provider jobs with production accounts until the release gates below
 are met. Mocked success is not live provider acceptance. Feature changes and
@@ -91,13 +92,13 @@ After the pause, failures can leave services stopped or partially restarted.
 4. Restore approved compatible source/data/environment together. Do not use
    `git reset --hard` as a routine updater or replay uncertain future email sends.
 5. Start only the previously active units after checks pass. Verify login, group
-   switching, songs, setlists, wizard/audio queue and ICS; then Booking gating and
+   switching, songs, setlists, wizard/audio queue and Google Calendar; then Booking gating and
    Calendar configuration. Do not tie the Google timer to the Booking toggle.
 
 ## Service diagnosis (after optional installation)
 
 ```sh
-systemctl status bandmate booking-worker.service booking-scheduler.timer bandmate-calendar-sync.timer bandmate-google-calendar-sync.timer
+systemctl status bandmate booking-worker.service booking-scheduler.timer bandmate-google-calendar-sync.timer
 journalctl -u booking-worker.service -n 100 --no-pager
 journalctl -u bandmate-google-calendar-sync.service -n 100 --no-pager
 ```

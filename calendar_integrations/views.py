@@ -7,6 +7,7 @@ from django.http import Http404, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods, require_POST
 
+from booking.permissions import can_manage_connections
 from player.group_permissions import audit, change_role
 from .forms import LocalCalendarForm
 from .models import BandmateLocalCalendar, ConnectedCalendar, GroupCalendarRole, CalendarWriteOperation
@@ -31,6 +32,7 @@ def sources(request):
     return render(request, 'calendar_integrations/sources.html', {
         'form': form, 'local_calendars': BandmateLocalCalendar.objects.filter(group=group),
         'google_calendars': ConnectedCalendar.objects.filter(account__group=group),
+        'can_manage_gmail': can_manage_connections(request.user, group),
         'nav_active': 'calendar',
     })
 

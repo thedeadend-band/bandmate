@@ -16,7 +16,7 @@ from player.group_permissions import audit
 from calendar_integrations.services.google import ProviderError
 from booking.permissions import require_booking
 from booking.models import (BookingMembershipRole, BookingEmailTemplate, BookingTemplateVersion, BookingDraft,
-    BookingOutreachMessage, BookingJob, BookingGmailConnection, BookingMailRead, BookingOpportunity)
+    BookingOutreachMessage, BookingJob, BookingGmailConnection, BookingMailRead, BookingOpportunity, BookingSettings)
 from booking.outreach_forms import PATTERN, validate_template
 from .records import lock_band, SuppressionIndex, EDIT_ROLES, digest
 from .connections import GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
@@ -30,6 +30,8 @@ def fingerprint(value):
 
 def eligible(draft):
     index = SuppressionIndex(draft.group)
+    if draft.opportunity.contact_id != draft.contact_id:
+        raise ValidationError('Use the booking contact currently assigned to this opportunity’s location.')
     for row in (draft.opportunity, draft.contact):
         if row.group_id != draft.group_id or row.is_archived or index.blocked(row, sending=True):
             raise ValidationError('This opportunity or contact is unavailable or suppressed.')
@@ -60,6 +62,7 @@ def save_template(group, actor, data, template=None):
     else:
         template = BookingEmailTemplate(group=group)
     template.name, template.category = data['name'], data['category']
+    template.full_clean()
     template.save()
     for name in ('subject', 'body'):
         validate_template(data[name])
@@ -83,14 +86,19 @@ def compose(group, actor, opportunity, data, parent=None):
             raise ValidationError('Choose an active, approved EPK resource or enter a separate URL.')
     context = {'band_name': group.name, 'event_name': opportunity.name, 'year': str(opportunity.event_year),
         'venue_name': opportunity.venue.name if opportunity.venue_id else '',
-        'organizer_name': opportunity.organization.name if opportunity.organization_id else '',
+        'organizer_name': opportunity.contact.name if opportunity.contact_id else '',
         'contact_name': contact.name, 'prior_contact_context': opportunity.history_evidence,
-        'epk_url': resource.url if resource else data.get('epk_url', ''), 'available_dates': data.get('available_dates', '')}
+        'epk_url': resource.url if resource else data.get('epk_url') or BookingSettings.objects.get(group=group).epk_url,
+        'available_dates': data.get('available_dates', '')}
     if resource:
         context.update(epk_resource_identity=str(resource.identity), epk_resource_revision=resource.revision)
     version = None
     if data.get('template'):
-        version = BookingTemplateVersion.objects.filter(group=group, template=data['template']).order_by('-number').first()
+        location = opportunity.venue
+        versions = BookingTemplateVersion.objects.filter(group=group, template=data['template'], template__is_archived=False)
+        if location:
+            versions = versions.filter(template__category=location.location_type)
+        version = versions.order_by('-number').first()
         if not version:
             raise ValidationError('No template version is available.')
         def render(value):

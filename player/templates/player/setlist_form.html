@@ -21,8 +21,18 @@
 <form method="post" id="setlist-form">
   {% csrf_token %}
   <div class="form-group">
+    <label for="sl-gig">Gig</label>
+    <select class="form-input" id="sl-gig" name="gig">
+      <option value="">No gig</option>
+      {% for gig in gigs %}
+      <option value="{{ gig.pk }}" data-name="{{ gig.setlist_name }}" data-date="{{ gig.event_date|date:'Y-m-d' }}"{% if gig.pk|stringformat:"s" == selected_gig %} selected{% endif %}>{{ gig.setlist_name }}{% if gig.cancelled_at %} · CANCELLED{% endif %}</option>
+      {% endfor %}
+    </select>
+    <p class="form-hint">Leave the name blank to use the selected gig’s location and date.</p>
+  </div>
+  <div class="form-group">
     <label for="sl-name">Setlist name</label>
-    <input type="text" id="sl-name" name="name" value="{{ form_name }}" autocomplete="off" required>
+    <input type="text" id="sl-name" name="name" value="{{ form_name }}" autocomplete="off" maxlength="255">
   </div>
 
   <div class="form-group">
@@ -68,6 +78,20 @@
   let items = JSON.parse(document.getElementById('selected-songs-data').textContent) || [];
   const listEl = document.getElementById('selected-songs');
   const hintEl = document.getElementById('empty-hint');
+  const gig = document.getElementById('sl-gig');
+  const name = document.getElementById('sl-name');
+  const date = document.getElementById('sl-date');
+  let standaloneDate = gig.value ? '' : date.value;
+  function updateGigFields() {
+    const selected = gig.selectedOptions[0];
+    name.required = !gig.value;
+    name.placeholder = selected.dataset.name || '';
+    date.value = gig.value ? selected.dataset.date : standaloneDate;
+    date.readOnly = Boolean(gig.value);
+  }
+  gig.addEventListener('change', updateGigFields);
+  date.addEventListener('change', () => { if (!gig.value) standaloneDate = date.value; });
+  updateGigFields();
 
   function render() {
     listEl.innerHTML = '';

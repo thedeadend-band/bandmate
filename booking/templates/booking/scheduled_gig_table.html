@@ -1,0 +1,14 @@
+<h2>{{ heading }}</h2>
+<div class="feature-table-scroll booking-table">
+  <table class="feature-table" aria-label="{{ heading }}">
+    <thead><tr><th>Date</th><th>Gig</th><th>Location</th><th>Status</th></tr></thead>
+    <tbody>
+      {% for gig in rows %}
+      <tr><td>{{ gig.event_date|default:"Date pending" }}</td><td><a href="{{ gig.get_absolute_url }}">{{ gig.name }}</a></td>
+        <td>{{ gig.venue.name|default:"—" }}</td><td>{% if gig.cancelled_at %}<strong>CANCELLED</strong>{% else %}Confirmed{% endif %}</td></tr>
+      {% empty %}
+      <tr><td colspan="4">{{ empty_message }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

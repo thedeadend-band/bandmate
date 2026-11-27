@@ -11,12 +11,12 @@ from django.db import transaction
 from django.db.models import F
 from django.http import Http404
 from django.utils import timezone
-from bandmate.credential_vault import unseal, VaultUnavailable
+from bandmate.credential_vault import VaultUnavailable
 from calendar_integrations.services.google import http_json, ProviderError
 from player.group_permissions import audit
 from booking.models import (BookingJob, BookingOutreachMessage, BookingMailRead, BookingDraft,
     BookingOpportunity, BookingConversationReference, BookingReply, BookingGmailConnection)
-from .connections import authorized, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
+from .connections import authorized, gmail_refresh_parameters, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
 from .records import lock_band, digest
 from .outreach import eligible, fingerprint
 
@@ -45,10 +45,7 @@ class GmailDelivery:
     def request(self, path, *, body=None, params=None, send=False):
         account = self.check(send=send)
         if not self.token:
-            result = http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body={
-                'client_id': settings.GMAIL_OAUTH_CLIENT_ID, 'client_secret': settings.GMAIL_OAUTH_CLIENT_SECRET,
-                'refresh_token': unseal(self.job.group_id, 'gmail-refresh', account.refresh_ciphertext),
-                'grant_type': 'refresh_token'})
+            result = http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body=gmail_refresh_parameters(account))
             self.token = result.get('access_token')
             if not isinstance(self.token, str) or not self.token:
                 raise ProviderError('invalid_token_response')

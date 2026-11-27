@@ -2287,40 +2287,6 @@ textarea {
   min-width: 0;
 }
 
-.setlist-details-editor {
-  margin: -4px 0 18px;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--bg-card);
-}
-
-.setlist-details-form {
-  display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(150px, 220px) auto;
-  gap: 12px;
-  align-items: end;
-}
-
-.setlist-details-form .form-group {
-  margin: 0;
-}
-
-.setlist-details-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.setlist-details-actions .btn {
-  min-height: 40px;
-}
-
-@media (max-width: 700px) {
-  .setlist-details-form {
-    grid-template-columns: 1fr;
-  }
-}
-
 .pp-break-row {
   display: flex;
   align-items: center;
@@ -3726,3 +3692,85 @@ textarea {
   cursor: pointer;
 }
 .btn-danger:hover { background: #c0392b; }
+
+/* Booking pages use the same headings, surfaces and navigation as the player. */
+.sidebar-nav-row {
+  display: flex;
+}
+.sidebar-nav-row > a {
+  flex: 1;
+}
+.sidebar-subnav-toggle {
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.sidebar-subnav-toggle:focus-visible {
+  outline-offset: -3px;
+}
+.sidebar-subnav-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.sidebar-subnav {
+  margin: 0 0 8px 29px;
+  border-left: 1px solid var(--border);
+}
+.sidebar-subnav .sidebar-nav-item {
+  padding: 8px 12px 8px 17px;
+  font-size: 0.85rem;
+}
+.booking-intro { color: var(--text-secondary); margin: 0 0 16px; }
+.booking-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+}
+.booking-panel, .booking-table {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.booking-panel { padding: 18px; }
+.booking-panel h2 { margin: 0 0 12px; font-size: 1.05rem; }
+.booking-panel p { margin: 0 0 12px; }
+.booking-panel ul { padding-left: 18px; margin: 0; }
+.booking-panel li + li { margin-top: 8px; }
+.booking-filters label { display: grid; gap: 6px; }
+.booking-filters { align-items: end; }
+.booking-map-panel { margin-bottom: 18px; }
+.booking-location-map {
+  height: clamp(270px, 45vh, 460px);
+  border-radius: var(--radius);
+  z-index: 0;
+}
+.booking-map-pin {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 50% 50% 50% 0;
+  border: 2px solid #fff;
+  background: #2369b7;
+  transform: rotate(-45deg);
+  box-shadow: 0 1px 4px #0008;
+}
+.booking-map-pin:focus-visible { outline: 3px solid #182736; }
+.booking-location-map { background: #dbe9ee; }
+.booking-ai-fields { border: 0; min-width: 0; }
+.booking-ai-fields:disabled { opacity: 0.55; }
+.booking-test-status { display: flex; align-items: center; gap: 0.5rem; }
+.booking-test-spinner {
+  width: 1rem;
+  height: 1rem;
+  flex: 0 0 1rem;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: booking-test-spin 0.75s linear infinite;
+}
+@keyframes booking-test-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .booking-test-spinner { animation: none; }
+}

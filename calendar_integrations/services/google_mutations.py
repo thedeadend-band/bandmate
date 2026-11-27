@@ -46,11 +46,18 @@ def process_operation(op, client=None):
         from booking.models import BookingCalendarPublication
         from booking.permissions import require_booking
         from booking.services.records import EDIT_ROLES, SuppressionIndex
-        publication = BookingCalendarPublication.objects.filter(operation=op).select_related('opportunity').first()
+        publication = BookingCalendarPublication.objects.filter(operation=op).select_related('opportunity', 'gig').first()
         if publication:
+            if publication.group_id != op.group_id or not publication.linked:
+                raise Http404
+            if publication.gig_id:
+                from player.group_permissions import member_of
+                if publication.gig.group_id != op.group_id or not member_of(op.actor, op.group):
+                    raise Http404
+                return
             require_booking(op.actor, op.group, EDIT_ROLES)
             opportunity = publication.opportunity
-            if publication.group_id != op.group_id or opportunity.group_id != op.group_id or not publication.linked:
+            if not opportunity or opportunity.group_id != op.group_id:
                 raise Http404
             if op.action != 'delete' and (opportunity.is_archived or opportunity.stage != 'confirmed' or SuppressionIndex(op.group).blocked(opportunity)):
                 raise Http404

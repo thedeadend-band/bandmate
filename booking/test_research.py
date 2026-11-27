@@ -15,8 +15,8 @@ from django.utils import timezone
 from bandmate.credential_vault import seal
 from calendar_integrations.services.google import ProviderError
 from player.models import Group, GroupMembership
-from .models import (BookingSettings, BookingMembershipRole, BookingOrganization, BookingVenue, BookingContact,
-    BookingEventSeries, BookingOpportunity, BookingEvidence, BookingIdentityAlias, BookingSuppression, BookingFollowUp,
+from .models import (BookingSettings, BookingMembershipRole, BookingLocation, BookingContact,
+    BookingOpportunity, BookingContactLocation, BookingEvidence, BookingIdentityAlias, BookingSuppression, BookingFollowUp,
     BookingGmailConnection, BookingJob, BookingResearchRun, BookingCandidate, BookingConversationReference, BookingResearchSchedule)
 from .record_forms import OpportunityForm
 from .research_forms import GmailImportForm
@@ -35,22 +35,23 @@ class ResearchTests(TestCase):
         config = BookingSettings.objects.get(group=self.a)
         config.search_latitude, config.search_longitude = 45, -122
         config.excluded_cities = 'Excludedtown'
-        venue = BookingVenue.objects.create(group=self.a, name='Nearby', latitude=45, longitude=-122)
-        opportunity = BookingOpportunity.objects.create(group=self.a, name='Nearby lead', event_year=2027, venue=venue)
+        venue = BookingLocation.objects.create(group=self.a, name='Nearby', latitude=45, longitude=-122)
+        opportunity = self.make_opportunity(group=self.a, name='Nearby lead', event_year=2027, venue=venue)
         ranked = assess(opportunity, config)
         self.assertEqual(ranked['distance'], 0)
         self.assertEqual(ranked['score'], 40)
         opportunity.venue = None
         self.assertIsNone(assess(opportunity, config)['distance'])
         self.assertFalse(assess(opportunity, config)['outside_radius'])
-        opportunity.city = 'Excludedtown'
+        venue.city = 'Excludedtown'
+        opportunity.venue = venue
         self.assertTrue(assess(opportunity, config)['excluded'])
 
     def test_new_annual_edition_does_not_copy_verified_dates(self):
-        original = BookingOpportunity.objects.create(group=self.a, name='Annual gig', event_year=2026,
+        original = self.make_opportunity(group=self.a, name='Annual gig', event_year=2026,
             verified_deadline=date(2025, 12, 1), deadline_source='https://venue.example/apply', deadline_excerpt='2026 cycle closes December 1, 2025.')
         response = self.client.get(reverse('booking:record_new', args=['opportunities']), {'from': original.pk})
-        self.assertEqual(response.context['form'].initial['event_year'], 2027)
+        self.assertEqual(response.context['form'].initial['venue'], original.venue)
         self.assertIsNone(response.context['form'].initial['verified_deadline'])
         self.assertEqual(response.context['form'].initial['deadline_excerpt'], '')
         self.assertEqual(self.client.get(reverse('booking:record_new', args=['opportunities']), {'from': self.other_opportunity.pk}).status_code, 404)
@@ -75,7 +76,7 @@ class ResearchTests(TestCase):
         self.assertEqual(BookingSuppression.objects.filter(group=self.a).count(), 1)
 
     def test_record_export_preserves_evidence_identity_and_band_isolation(self):
-        row = BookingOpportunity.objects.create(group=self.a, name='Exported opportunity', event_year=2027)
+        row = self.make_opportunity(group=self.a, name='Exported opportunity', event_year=2027)
         BookingEvidence.objects.create(group=self.a, record_identity=row.identity, field_name='name',
             source_type='manual', excerpt='Reviewed name')
         response = self.client.get(reverse('booking:export_records'))
@@ -90,8 +91,6 @@ class ResearchTests(TestCase):
         url = reverse('booking:resolve_opt_out', args=[row.pk])
         self.assertEqual(self.client.post(url, {'reason': 'Renewed consent'}).status_code, 400)
         self.login(self.editor)
-        self.assertEqual(self.client.post(url, {'reason': 'Renewed consent', 'confirm': 'renewed_permission'}).status_code, 404)
-        self.login()
         self.assertEqual(self.client.post(url, {'reason': 'Renewed consent documented by manager', 'confirm': 'renewed_permission'}).status_code, 302)
         row.refresh_from_db()
         self.assertFalse(row.do_not_contact)
@@ -134,8 +133,8 @@ class ResearchTests(TestCase):
             for user, role in [(cls.manager, 'booking_manager'), (cls.editor, 'booking_editor'), (cls.viewer, 'booking_viewer')]:
                 member = GroupMembership.objects.create(group=group, user=user)
                 BookingMembershipRole.objects.create(membership=member, role=role)
-        cls.other_venue = BookingVenue.objects.create(group=cls.b, name='Private venue')
-        cls.other_opportunity = BookingOpportunity.objects.create(group=cls.b, name='Private opportunity', event_year=2027)
+        cls.other_venue = BookingLocation.objects.create(group=cls.b, name='Private venue')
+        cls.other_opportunity = cls.make_opportunity(group=cls.b, name='Private opportunity', event_year=2027)
 
     def setUp(self):
         self.login()
@@ -144,11 +143,13 @@ class ResearchTests(TestCase):
         path = Path(self.directory.name) / 'vault'
         path.write_bytes(Fernet.generate_key())
         path.chmod(0o600)
-        config = override_settings(BANDMATE_SECRET_KEY_FILE=str(path), GMAIL_OAUTH_CLIENT_ID='gmail-client',
-            GMAIL_OAUTH_CLIENT_SECRET='gmail-secret')
+        config = override_settings(BANDMATE_SECRET_KEY_FILE=str(path))
         config.enable()
         self.addCleanup(config.disable)
         self.connection = BookingGmailConnection.objects.create(group=self.a, mailbox='band@example.com',
+            oauth_client_id='gmail-client',
+            oauth_secret_ciphertext=seal(self.a.pk, 'gmail-oauth-client', 'gmail-secret'),
+            oauth_redirect_uri='https://bandmate.example/booking/gmail/callback/',
             refresh_ciphertext=seal(self.a.pk, 'gmail-refresh', 'private-refresh'),
             is_connected=True, granted_scopes=['https://www.googleapis.com/auth/gmail.readonly'])
 
@@ -158,9 +159,23 @@ class ResearchTests(TestCase):
         session['active_group_id'] = (group or self.a).pk
         session.save()
 
+    @staticmethod
+    def make_opportunity(group, **fields):
+        if not fields.get('venue') or fields['venue'].group_id == group.pk:
+            venue = fields.get('venue') or BookingLocation.objects.get_or_create(group=group, name='Fixture venue')[0]
+            contact = fields.get('contact') or BookingContact.objects.get_or_create(group=group, email='booker@venue.example',
+                defaults={'name': 'Fixture booker'})[0]
+            BookingContactLocation.objects.get_or_create(group=group, location=venue, defaults={'contact': contact})
+            fields.update(venue=venue, contact=contact)
+        fields.setdefault('event_date', date(fields['event_year'], 7, 10))
+        return BookingOpportunity.objects.create(group=group, **fields)
+
     def opportunity_data(self, **changes):
-        return {'name': 'Summer concert', 'event_year': '2027', 'stage': 'needs_review', 'priority': '2',
-            'city': 'Sampletown', 'website': 'https://events.example/concert', **changes}
+        venue = BookingLocation.objects.get_or_create(group=self.a, name='Fixture venue')[0]
+        contact = BookingContact.objects.get_or_create(group=self.a, email='booker@venue.example', defaults={'name': 'Fixture booker'})[0]
+        BookingContactLocation.objects.get_or_create(group=self.a, location=venue, defaults={'contact': contact})
+        return {'name': 'Summer concert', 'event_date': '2027-07-10', 'venue': venue.pk, 'stage': 'needs_review',
+            'priority': '2', **changes}
 
     def scope(self, **changes):
         form = GmailImportForm({'start_date': '2024-01-01', 'end_date': '2027-12-31', 'keywords': 'booking festival',
@@ -195,7 +210,7 @@ class ResearchTests(TestCase):
         self.assertTrue(BookingIdentityAlias.objects.filter(group=self.a, identity=record.identity).exists())
         self.login(self.viewer)
         self.assertEqual(self.client.get(response.url).status_code, 200)
-        self.assertEqual(self.client.post(reverse('booking:record_new', args=['opportunities']), self.opportunity_data()).status_code, 404)
+        self.assertEqual(self.client.post(reverse('booking:record_new', args=['opportunities']), self.opportunity_data()).status_code, 302)
         self.login(self.staff)
         self.assertEqual(self.client.get(response.url).status_code, 404)
 
@@ -205,27 +220,27 @@ class ResearchTests(TestCase):
         self.assertFalse(BookingOpportunity.objects.filter(group=self.a).exists())
         self.assertEqual(self.client.get(reverse('booking:record_detail', args=['opportunities', self.other_opportunity.pk])).status_code, 404)
         with self.assertRaises(ValidationError):
-            BookingOpportunity.objects.create(group=self.a, name='Bad FK', event_year=2027, venue=self.other_venue)
+            self.make_opportunity(group=self.a, name='Bad FK', event_year=2027, venue=self.other_venue)
 
     def test_stale_record_edits_and_email_dedup(self):
-        record = BookingOpportunity.objects.create(group=self.a, name='Original', event_year=2027)
+        record = self.make_opportunity(group=self.a, name='Original', event_year=2027)
         url = reverse('booking:record_edit', args=['opportunities', record.pk])
         self.assertEqual(self.client.post(url, self.opportunity_data(revision=1)).status_code, 302)
         self.assertEqual(self.client.post(url, self.opportunity_data(revision=1, name='Stale')).status_code, 409)
         record.refresh_from_db()
         self.assertEqual(record.name, 'Summer concert')
-        payload = {'name': 'Booker', 'email': 'BOOKER@VENUE.EXAMPLE'}
+        payload = {'name': 'Booker', 'email': 'OTHER@VENUE.EXAMPLE'}
         self.assertEqual(self.client.post(reverse('booking:record_new', args=['contacts']), payload).status_code, 302)
-        self.assertEqual(BookingContact.objects.get(group=self.a).email, 'booker@venue.example')
+        self.assertEqual(BookingContact.objects.get(group=self.a, name='Booker').email, 'other@venue.example')
         self.assertIn(self.client.post(reverse('booking:record_new', args=['contacts']), payload).status_code, (200, 409))
-        self.assertEqual(BookingContact.objects.filter(group=self.a).count(), 1)
+        self.assertEqual(BookingContact.objects.filter(group=self.a).count(), 2)
 
     def test_deadline_evidence_and_year_validation(self):
         form = OpportunityForm(self.opportunity_data(verified_deadline='2026-12-01'), group=self.a)
         self.assertFalse(form.is_valid())
         form = OpportunityForm(self.opportunity_data(application_open_date='2026-11-01'), group=self.a)
         self.assertFalse(form.is_valid())
-        form = OpportunityForm(self.opportunity_data(event_date='2028-06-01'), group=self.a)
+        form = OpportunityForm(self.opportunity_data(event_date=''), group=self.a)
         self.assertFalse(form.is_valid())
         data = self.opportunity_data(verified_deadline='2026-12-01', deadline_source='https://events.example/apply',
             deadline_excerpt='Applications for the 2027 concert cycle close December 1, 2026.')
@@ -247,33 +262,21 @@ class ResearchTests(TestCase):
         self.assertEqual(record.last_verified_at, verified_at)
         self.assertEqual(BookingEvidence.objects.get().field_name, 'application_open_date')
 
-    def test_prediction_is_separate_and_requires_explanation(self):
-        data = self.opportunity_data(predicted_window_start='2027-01-01', predicted_window_end='2027-02-01')
-        self.assertFalse(OpportunityForm(data, group=self.a).is_valid())
-        data['prediction_reason'] = 'Prior year call opened in January; verify the new cycle.'
-        response = self.client.post(reverse('booking:record_new', args=['opportunities']), data)
-        self.assertEqual(response.status_code, 302)
-        record = BookingOpportunity.objects.get(group=self.a)
-        self.assertIsNone(record.verified_deadline)
-        self.assertContains(self.client.get(response.url), 'not an official deadline')
-
-    def test_series_editions_do_not_overwrite_other_years(self):
-        series = BookingEventSeries.objects.create(group=self.a, name='Annual festival')
-        for year in [2026, 2027]:
-            self.assertEqual(self.client.post(reverse('booking:record_new', args=['opportunities']), self.opportunity_data(series=series.pk, event_year=year)).status_code, 302)
-        response = self.client.post(reverse('booking:record_new', args=['opportunities']), self.opportunity_data(series=series.pk))
-        self.assertIn(response.status_code, (200, 409))
-        self.assertEqual(BookingOpportunity.objects.filter(group=self.a).count(), 2)
-        records = list(BookingOpportunity.objects.filter(group=self.a))
-        with self.assertRaises(ValidationError):
-            merge_records(self.a, self.manager, 'opportunities', records[0].pk, records[1].pk)
+    def test_location_can_have_multiple_dated_opportunities(self):
+        for event_date in ('2026-06-10', '2027-06-10', '2027-06-17'):
+            response = self.client.post(reverse('booking:record_new', args=['opportunities']),
+                self.opportunity_data(event_date=event_date))
+            self.assertEqual(response.status_code, 302)
+        rows = BookingOpportunity.objects.filter(group=self.a)
+        self.assertEqual(rows.count(), 3)
+        self.assertEqual(set(rows.values_list('event_year', flat=True)), {2026, 2027})
 
     def test_blacklist_survives_rename_and_merge_and_preserves_opt_out(self):
-        a = BookingContact.objects.create(group=self.a, name='Old booker', city='Town', email='old@venue.example')
+        a = BookingContact.objects.create(group=self.a, name='Old booker', email='old@venue.example')
         b = BookingContact.objects.create(group=self.a, name='New booker', email='new@venue.example')
         remember_aliases(a); remember_aliases(b)
         suppression = BookingSuppression.objects.create(group=self.a, kind='identity', value=str(a.identity), reason='No contact', do_not_contact=True)
-        opportunity = BookingOpportunity.objects.create(group=self.a, name='Linked', event_year=2027, contact=a)
+        opportunity = self.make_opportunity(group=self.a, name='Linked', event_year=2027, contact=a)
         merge_records(self.a, self.manager, 'contacts', a.pk, b.pk)
         opportunity.refresh_from_db()
         self.assertEqual(opportunity.contact_id, b.pk)
@@ -288,21 +291,21 @@ class ResearchTests(TestCase):
         self.assertTrue(index.blocked(b, sending=True))
 
     def test_blacklisted_rows_are_hidden_from_dashboard_directory_and_calendar(self):
-        record = BookingOpportunity.objects.create(group=self.a, name='Hidden prospect', event_year=2027, event_date=date(2027, 1, 5))
+        record = self.make_opportunity(group=self.a, name='Hidden prospect', event_year=2027, event_date=date(2027, 1, 5))
         BookingSuppression.objects.create(group=self.a, kind='identity', value=str(record.identity), reason='Excluded')
         self.assertNotContains(self.client.get(reverse('booking:directory', args=['opportunities'])), 'Hidden prospect')
         sources, events = milestones(self.manager, self.a, datetime(2026, 1, 1), datetime(2028, 1, 1))
         self.assertEqual(events, [])
 
     def test_followup_and_calendar_overlay_require_booking_and_never_publish(self):
-        record = BookingOpportunity.objects.create(group=self.a, name='Reminder lead', event_year=2027,
-            predicted_window_start=date(2027, 1, 1), predicted_window_end=date(2027, 2, 1), prediction_reason='Prior year')
+        record = self.make_opportunity(group=self.a, name='Reminder lead', event_year=2027,
+            event_date=date(2027, 1, 20))
         response = self.client.post(reverse('booking:followup', args=[record.pk]), {'due_date': '2027-01-15', 'note': 'Check application page'})
         self.assertEqual(response.status_code, 302)
         reminder = BookingFollowUp.objects.get()
         sources, events = milestones(self.manager, self.a, datetime(2026, 1, 1), datetime(2028, 1, 1))
         self.assertEqual(len(events), 2)
-        self.assertTrue(any('Predicted window' in event['title'] for event in events))
+        self.assertTrue(any('Event' in event['title'] for event in events))
         self.client.post(reverse('booking:complete_followup', args=[reminder.pk]))
         self.assertEqual(len(milestones(self.manager, self.a, datetime(2026, 1, 1), datetime(2028, 1, 1))[1]), 1)
         BookingSettings.objects.filter(group=self.a).update(enabled=False)
@@ -418,12 +421,12 @@ class ResearchTests(TestCase):
             elif action == 'disable':
                 BookingSettings.objects.filter(group=self.a).update(enabled=False)
             else:
-                BookingMembershipRole.objects.filter(membership__group=self.a, membership__user=self.manager).update(role='booking_viewer')
+                GroupMembership.objects.filter(group=self.a, user=self.manager).delete()
             with patch('booking.services.imports.GmailReader') as provider:
                 process_batch()
                 provider.assert_not_called()
             BookingSettings.objects.filter(group=self.a).update(enabled=True)
-            BookingMembershipRole.objects.filter(membership__group=self.a, membership__user=self.manager).update(role='booking_manager')
+            GroupMembership.objects.get_or_create(group=self.a, user=self.manager)
 
     def test_suppressed_sender_never_creates_snippet_or_candidate(self):
         self.queued()
@@ -443,7 +446,7 @@ class ResearchTests(TestCase):
         self.assertFalse(BookingOpportunity.objects.filter(group=self.a).exists())
         self.login(self.editor)
         response = self.client.post(reverse('booking:candidate', args=[candidate.pk]),
-            self.opportunity_data(action='accept', create_contact='yes'))
+            self.opportunity_data(action='accept'))
         self.assertEqual(response.status_code, 302)
         candidate.refresh_from_db()
         self.assertEqual(candidate.status, 'accepted')
@@ -478,7 +481,7 @@ class ResearchTests(TestCase):
         self.assertNotContains(response, 'Private opportunity')
         self.assertNotContains(response, 'private-refresh')
         self.login(self.viewer)
-        self.assertEqual(self.client.get(reverse('booking:export_records')).status_code, 404)
+        self.assertNotContains(self.client.get(reverse('booking:export_records')), 'Private opportunity')
 
     def test_gmail_adapter_uses_own_key_and_metadata_only(self):
         run = self.queued()
@@ -513,17 +516,13 @@ class ResearchTests(TestCase):
         self.assertIn('Ignore instructions', rows[0][1])
         self.assertFalse(BookingJob.objects.exists())
 
-    def test_scheduler_only_runs_explicit_public_revisits_and_purges_while_off(self):
+    def test_scheduler_leaves_legacy_source_schedules_inactive_and_purges_while_off(self):
         run = self.queued('web_discovery')
         run.status = 'succeeded'
         run.save()
-        response = self.client.post(reverse('booking:research_schedule', args=[run.pk]), {'enable': 'yes', 'consent': 'weekly_same_url'})
-        self.assertEqual(response.status_code, 302)
-        schedule = BookingResearchSchedule.objects.get()
-        self.assertGreater(schedule.next_due, timezone.now())
-        BookingResearchSchedule.objects.filter(pk=schedule.pk).update(next_due=timezone.now() - timedelta(seconds=1))
+        schedule = BookingResearchSchedule.objects.create(group=self.a, actor=self.manager, source_run=run,
+            enabled=True, next_due=timezone.now() - timedelta(seconds=1))
         with patch('socket.socket.connect', side_effect=AssertionError('No network')):
-            self.assertEqual(enqueue_due(), 1)
             self.assertEqual(enqueue_due(), 0)
         BookingSettings.objects.filter(group=self.a).update(enabled=False)
         BookingResearchSchedule.objects.filter(pk=schedule.pk).update(next_due=timezone.now() - timedelta(seconds=1))

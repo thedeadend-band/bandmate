@@ -22,10 +22,10 @@ New private models are not registered in the unrestricted Django admin.
 
 `BandmateLocalCalendar` owns local events. `CalendarGoogleAccount` owns encrypted
 Calendar-only credentials; `ConnectedCalendar` derives its Group through that
-account. ICS rows retain their original tables and are never editable.
-`/calendar/` combines cached events and stable source IDs. Page rendering and
-source-save perform no external sync. The existing ICS timer remains responsible
-for ICS; `sync_google_calendars` has its own singleton lock and timer.
+account. Legacy feed rows remain in their original tables. `/calendar/` combines
+cached Google and local events with stable source IDs. Google consent loads the
+calendar list for selection. The `sync_google_calendars` command refreshes selected
+sources on its own timer with a singleton lock.
 
 Local CRUD uses optimistic versions, durable idempotency and mutation audits.
 Google writes persist explicit user intent in `CalendarWriteOperation`, then the

@@ -1,0 +1,11 @@
+{% load static %}
+<section class="booking-panel booking-map-panel" aria-labelledby="locations-map-title">
+  <h2 id="locations-map-title">Location map</h2>
+  {% if map_locations %}
+    {{ map_locations|json_script:"booking-location-points" }}
+    <div id="booking-location-map" class="booking-location-map" data-basemap="{% static 'booking/land-110m.geojson' %}" aria-label="Map of booking locations" hidden></div>
+    <p id="booking-map-status" role="status">Loading map…</p>
+  {% else %}
+    <p>Locations with saved latitude and longitude appear here.</p>
+  {% endif %}
+</section>

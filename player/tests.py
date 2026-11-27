@@ -735,21 +735,24 @@ class GroupCatalogTests(TestCase):
         self.assertEqual(_format_audio_duration(3725), '1:02:05')
         self.assertEqual(_format_audio_duration(None), '--:--')
 
-    def test_setlist_owner_can_update_title_and_date_from_player(self):
+    def test_setlist_owner_can_update_from_list_editor(self):
         setlist = Setlist.objects.create(
             group=self.primary, owner=self.alice, name='Old Title')
         self.client.force_login(self.alice)
         self.select_group(self.client, self.primary)
 
+        editor_url = reverse('setlist_edit', args=[setlist.pk])
+        self.assertContains(self.client.get(reverse('setlist_list')), editor_url)
+        player = self.client.get(reverse('setlist_player', args=[setlist.pk]))
+        self.assertNotContains(player, 'Edit details')
+        self.assertNotContains(player, 'setlist-details-editor')
+
         response = self.client.post(
-            reverse('setlist_details_update', args=[setlist.pk]),
-            {'name': 'New Title', 'date': '2026-11-15'},
+            reverse('setlist_edit', args=[setlist.pk]),
+            {'name': 'New Title', 'date': '2026-11-15', 'songs': ['__BREAK__']},
         )
 
-        self.assertRedirects(
-            response, reverse('setlist_player', args=[setlist.pk]),
-            fetch_redirect_response=False,
-        )
+        self.assertContains(response, 'Setlist saved.')
         setlist.refresh_from_db()
         self.assertEqual(setlist.name, 'New Title')
         self.assertEqual(setlist.date.isoformat(), '2026-11-15')
@@ -761,11 +764,11 @@ class GroupCatalogTests(TestCase):
         self.select_group(self.client, self.primary)
 
         response = self.client.post(
-            reverse('setlist_details_update', args=[setlist.pk]),
-            {'name': 'Admin Title', 'date': ''},
+            reverse('setlist_edit', args=[setlist.pk]),
+            {'name': 'Admin Title', 'date': '', 'songs': ['__BREAK__']},
         )
 
-        self.assertEqual(response.status_code, 302)
+        self.assertContains(response, 'Setlist saved.')
         setlist.refresh_from_db()
         self.assertEqual(setlist.name, 'Admin Title')
         self.assertIsNone(setlist.date)
@@ -777,8 +780,8 @@ class GroupCatalogTests(TestCase):
         self.select_group(self.client, self.primary)
 
         response = self.client.post(
-            reverse('setlist_details_update', args=[setlist.pk]),
-            {'name': 'Changed', 'date': '2026-11-15'},
+            reverse('setlist_edit', args=[setlist.pk]),
+            {'name': 'Changed', 'date': '2026-11-15', 'songs': ['__BREAK__']},
         )
 
         self.assertEqual(response.status_code, 404)
@@ -945,22 +948,19 @@ class CalendarSourcePermissionsTests(TestCase):
         session['active_group_id'] = group.pk
         session.save()
 
-    def test_member_can_manage_group_calendar_sources(self):
+    def test_calendar_manager_uses_google_settings_and_cannot_add_legacy_feeds(self):
+        from calendar_integrations.models import GroupCalendarRole
+
+        membership = GroupMembership.objects.get(group=self.group, user=self.member)
+        GroupCalendarRole.objects.create(membership=membership, role=GroupCalendarRole.Role.MANAGER)
         self.client.force_login(self.member)
         self.select_group(self.client, self.group)
-
-        with patch('player.calendar_sync.sync_due_calendar_sources'):
-            response = self.client.post(reverse('calendar_sources'), {
-                'calendar_id': [''],
-                'calendar_name': ['Rehearsals'],
-                'calendar_url': ['https://example.com/rehearsals.ics'],
-                'calendar_color': ['#22cc88'],
-            })
-
-        self.assertEqual(response.status_code, 200)
-        source = CalendarSource.objects.get(group=self.group)
-        self.assertEqual(source.name, 'Rehearsals')
-        self.assertEqual(source.color, '#22cc88')
+        legacy_url = reverse('calendar_sources')
+        settings_url = reverse('calendar_integrations:sources')
+        self.assertRedirects(self.client.get(legacy_url), settings_url)
+        self.assertContains(self.client.get(settings_url), 'Connect or select Google calendars')
+        self.assertEqual(self.client.post(legacy_url, {'calendar_url': 'https://example.com/rehearsals.ics'}).status_code, 405)
+        self.assertFalse(CalendarSource.objects.filter(group=self.group).exists())
 
     def test_admin_without_membership_cannot_manage_calendar_sources(self):
         self.client.force_login(self.admin)

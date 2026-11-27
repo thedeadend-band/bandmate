@@ -5,32 +5,37 @@ from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import F, Sum, Count, Case, When, DecimalField
 from django.db.models.functions import TruncDate
-from django.http import HttpResponseBadRequest, JsonResponse
+from django.http import Http404, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils import timezone
+from django.urls import reverse
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from bandmate.credential_vault import seal, VaultUnavailable
 from player.group_permissions import audit
-from .forms import OpenAIKeyForm, AIPolicyForm
-from .models import BookingSettings, BookingMembershipRole, BookingOpenAICredential, BookingGmailConnection, BookingJob, BookingAIUsage, BookingBudgetReservation
-from .permissions import require_booking
-from .services.jobs import enqueue
+from .forms import OpenAIKeyForm, AIPolicyForm, GmailOAuthClientForm, ModelPricingForm, ProviderCredentialForm
+from .models import (BookingSettings, BookingOpenAICredential, BookingGmailConnection, BookingProviderCredential,
+    GmailOAuthState, BookingJob, BookingAIUsage, BookingBudgetReservation)
+from .permissions import require_booking, can_manage_connections
+from .services.jobs import enqueue, openai_active_checks
+from .services.records import lock_band
 
 
 def manager(request):
-    return require_booking(request.user, request.active_group, [BookingMembershipRole.Role.MANAGER])
+    if not can_manage_connections(request.user, request.active_group):
+        raise Http404
 
 
 @login_required
 @require_http_methods(['GET', 'POST'])
-@sensitive_post_parameters('api_key')
+@sensitive_post_parameters('api_key', 'client_secret')
 @sensitive_variables()
 def connections(request):
     manager(request)
     group = request.active_group
     config = BookingSettings.objects.get(group=group)
-    key_form, policy_form = OpenAIKeyForm(), AIPolicyForm(instance=config)
+    key_form, policy_form, gmail_form, pricing_form = None, None, None, None
+    provider_forms = {}
     error = None
     if request.method == 'POST':
         action = request.POST.get('action')
@@ -53,31 +58,153 @@ def connections(request):
                         credential.test_status = 'untested'
                         credential.available_models = []
                         credential.save()
+                        BookingSettings.objects.filter(group=group).update(ai_enabled=False)
+                        cancel_openai_checks(group)
                         audit(group, request.user, 'booking.openai.key_updated', credential.pk)
-                    return redirect('booking:connections')
+                    return redirect(reverse('admin_home') + '#booking-connections')
                 except VaultUnavailable:
                     error = 'The credential vault must be configured before storing a key.'
         elif action == 'policy':
-            policy_form = AIPolicyForm(request.POST, instance=config)
-            if policy_form.is_valid():
-                with transaction.atomic():
-                    manager(request)
+            with transaction.atomic():
+                BookingSettings.objects.filter(group=group).update(updated_at=F('updated_at'))
+                manager(request)
+                config.refresh_from_db()
+                credential = BookingOpenAICredential.objects.filter(group=group).first()
+                policy_form = AIPolicyForm(request.POST, instance=config, credential=credential)
+                if policy_form.is_valid():
+                    fields = policy_form.Meta.fields if policy_form.cleaned_data['ai_enabled'] else ('ai_enabled',)
                     BookingSettings.objects.filter(pk=config.pk).update(**{
-                        field: policy_form.cleaned_data[field] for field in policy_form.Meta.fields})
+                        field: policy_form.cleaned_data[field] for field in fields})
                     audit(group, request.user, 'booking.ai_policy.updated')
-                return redirect('booking:connections')
+                    return redirect('booking:connections')
+        elif action == 'model_pricing':
+            with transaction.atomic():
+                lock_band(group)
+                manager(request)
+                config.refresh_from_db()
+                pricing_form = ModelPricingForm(request.POST, config=config)
+                if pricing_form.is_valid():
+                    config.ai_model_pricing = pricing_form.cleaned_data['models']
+                    from .services.budgets import allowed_models
+                    if config.ai_model not in allowed_models(config):
+                        config.ai_enabled = False
+                    config.save(update_fields=['ai_model_pricing', 'ai_enabled'])
+                    audit(group, request.user, 'booking.model_pricing.updated')
+                    return redirect(reverse('admin_home') + '#booking-connections')
+        elif action in BookingProviderCredential.Provider.values:
+            with transaction.atomic():
+                lock_band(group)
+                manager(request)
+                credential = BookingProviderCredential.objects.filter(group=group, provider=action).first()
+                form = ProviderCredentialForm(request.POST, credential=credential, auto_id=f'id_{action}_%s')
+                provider_forms[action] = form
+                if form.is_valid() and save_provider_credentials(group, request.user, action, credential, form):
+                    return redirect(reverse('admin_home') + '#booking-public-providers')
+        elif action == 'gmail_oauth':
+            with transaction.atomic():
+                BookingSettings.objects.filter(group=group).update(updated_at=F('updated_at'))
+                manager(request)
+                connection = BookingGmailConnection.objects.filter(group=group).first()
+                gmail_form = GmailOAuthClientForm(request.POST, connection=connection)
+                if gmail_form.is_valid():
+                    data = gmail_form.cleaned_data
+                    generation = connection.generation if connection else 0
+                    if data['generation'] != generation:
+                        gmail_form.add_error(None, 'Gmail settings changed. Reload the page and try again.')
+                    else:
+                        connection = connection or BookingGmailConnection(group=group)
+                        if (data['client_secret'] or data['client_id'] != connection.oauth_client_id
+                                or data['redirect_uri'] != connection.oauth_redirect_uri):
+                            try:
+                                if data['client_secret']:
+                                    connection.oauth_secret_ciphertext = seal(group.pk, 'gmail-oauth-client', data['client_secret'])
+                            except VaultUnavailable:
+                                gmail_form.add_error(None, 'The credential vault is unavailable. Gmail settings were not changed.')
+                            else:
+                                connection.oauth_client_id = data['client_id']
+                                connection.oauth_redirect_uri = data['redirect_uri']
+                                connection.generation += 1
+                                connection.mailbox = None
+                                connection.refresh_ciphertext = ''
+                                connection.is_connected = False
+                                connection.granted_scopes = []
+                                connection.connected_by = None
+                                connection.connected_at = None
+                                connection.tested_at = None
+                                connection.last_error_code = ''
+                                connection.history_id = ''
+                                connection.history_scope_hash = ''
+                                connection.save()
+                                GmailOAuthState.objects.filter(group=group, consumed=False).update(consumed=True, verifier_ciphertext='')
+                                audit(group, request.user, 'booking.gmail.oauth_client_updated', connection.pk)
+                        if not gmail_form.errors:
+                            return redirect(reverse('admin_home') + '#booking-connections')
         else:
             return HttpResponseBadRequest('Choose a connection action.')
+    return render(request, 'booking/connections.html', {
+        'nav_active': 'settings', **connection_context(group, key_form, policy_form, error, gmail_form,
+            pricing_form, provider_forms)})
+
+
+def save_provider_credentials(group, actor, provider, credential, form):
+    data = form.cleaned_data
+    if data['generation'] != (credential.generation if credential else 0):
+        form.add_error(None, 'Provider settings changed. Reload the page and try again.')
+        return False
+    credential = credential or BookingProviderCredential(group=group, provider=provider, generation=0)
+    if data['remove_key']:
+        credential.key_ciphertext = ''
+        credential.daily_limit = 0
+    else:
+        if data['api_key']:
+            try:
+                credential.key_ciphertext = seal(group.pk, 'booking-provider-' + provider, data['api_key'])
+            except VaultUnavailable:
+                form.add_error(None, 'Configure the credential vault before saving an API key.')
+                return False
+        credential.daily_limit = data['daily_limit']
+    credential.generation += 1
+    credential.save()
+    audit(group, actor, 'booking.public_provider.updated', new=provider)
+    return True
+
+
+def connection_context(group, key_form=None, policy_form=None, error=None, gmail_form=None,
+                       pricing_form=None, provider_forms=None):
+    config = BookingSettings.objects.get(group=group)
     credential = BookingOpenAICredential.objects.filter(group=group).first()
-    # Only a short hash fragment is displayed; neither plaintext nor ciphertext.
-    return render(request, 'booking/connections.html', {'nav_active': 'booking',
-        'key_form': key_form, 'policy_form': policy_form, 'error': error,
-        'credential': credential, 'fingerprint': credential.fingerprint[:12] if credential else '',
-        'gmail': BookingGmailConnection.objects.filter(group=group).first(),
-        'gmail_send_enabled': any('https://www.googleapis.com/auth/gmail.send' in row.granted_scopes
-            for row in BookingGmailConnection.objects.filter(group=group, is_connected=True)),
-        'jobs': BookingJob.objects.filter(group=group).order_by('-created_at')[:10],
-        'openai_test_key': uuid.uuid4(), 'gmail_test_key': uuid.uuid4()})
+    from .services.connections import gmail_configured
+    gmail = BookingGmailConnection.objects.filter(group=group).first()
+    providers = {row.provider: row for row in BookingProviderCredential.objects.filter(group=group)}
+    provider_forms = provider_forms or {}
+    from .services.providers import configured
+    from calendar_integrations.services.google import ProviderError
+    public_providers = []
+    for name, label in BookingProviderCredential.Provider.choices:
+        saved = providers.get(name)
+        try:
+            configured(name, group)
+            active = True
+        except ProviderError:
+            active = False
+        form = provider_forms.get(name) or ProviderCredentialForm(credential=saved, auto_id=f'id_{name}_%s')
+        public_providers.append((name, label, form, bool(saved and saved.key_ciphertext), active))
+    return {
+        'key_form': key_form if key_form is not None else OpenAIKeyForm(),
+        'policy_form': policy_form if policy_form is not None else AIPolicyForm(instance=config, credential=credential),
+        'pricing_form': pricing_form if pricing_form is not None else ModelPricingForm(config=config),
+        'public_providers': public_providers,
+        'error': error, 'credential': credential,
+        'fingerprint': credential.fingerprint[:12] if credential else '',
+        'gmail': gmail, 'gmail_configured': gmail_configured(gmail),
+        'gmail_form': gmail_form if gmail_form is not None else GmailOAuthClientForm(connection=gmail),
+        'gmail_send_enabled': bool(gmail and gmail.is_connected
+            and 'https://www.googleapis.com/auth/gmail.send' in gmail.granted_scopes),
+        'jobs': BookingJob.objects.filter(group=group, kind__in=[
+            BookingJob.Kind.OPENAI_TEST, BookingJob.Kind.GMAIL_TEST]).order_by('-created_at')[:10],
+        'active_openai_check': openai_active_checks(group).first(),
+        'openai_test_key': uuid.uuid4(), 'gmail_test_key': uuid.uuid4(),
+    }
 
 
 @login_required
@@ -90,12 +217,19 @@ def remove_key(request):
         BookingOpenAICredential.objects.filter(group=request.active_group).update(key_ciphertext='',
             fingerprint='', project_label='', project_id='', generation=F('generation') + 1,
             test_status='removed', tested_at=None, available_models=[])
+        cancel_openai_checks(request.active_group)
         audit(request.active_group, request.user, 'booking.openai.key_removed')
-    return redirect('booking:connections')
+    return redirect(reverse('admin_home') + '#booking-connections')
+
+
+def cancel_openai_checks(group):
+    openai_active_checks(group).update(status='cancelled', error_code='credential_changed',
+        lease_until=None, finished_at=timezone.now())
 
 
 @login_required
 @require_POST
+@transaction.atomic
 def test_connection(request, provider):
     manager(request)
     try:
@@ -103,6 +237,9 @@ def test_connection(request, provider):
     except (ValueError, AttributeError):
         return HttpResponseBadRequest('A valid request identifier is required.')
     if provider == 'openai':
+        from .services.records import lock_band
+        lock_band(request.active_group)
+        manager(request)
         credential = get_object_or_404(BookingOpenAICredential.objects.exclude(key_ciphertext=''), group=request.active_group)
         kind = BookingJob.Kind.OPENAI_TEST
     elif provider == 'gmail':
@@ -111,10 +248,39 @@ def test_connection(request, provider):
     else:
         return HttpResponseBadRequest('Unknown provider.')
     try:
-        enqueue(request.active_group, request.user, kind, key, credential.generation)
+        job = enqueue(request.active_group, request.user, kind, key, credential.generation)
     except ValueError:
         return HttpResponseBadRequest('This request identifier has already been used.')
+    if provider == 'openai':
+        if request.headers.get('Accept') == 'application/json':
+            return openai_check_response(job)
+        return redirect(reverse('admin_home') + '#booking-connections')
     return redirect('booking:connections')
+
+
+@login_required
+@require_GET
+def openai_check_status(request, job_id):
+    manager(request)
+    job = get_object_or_404(BookingJob, pk=job_id, group=request.active_group, kind=BookingJob.Kind.OPENAI_TEST)
+    return openai_check_response(job)
+
+
+def openai_check_response(job):
+    credential = BookingOpenAICredential.objects.filter(group_id=job.group_id).first()
+    current = bool(credential and credential.generation == job.credential_generation and credential.key_ciphertext)
+    valid = bool(current and credential.test_status == 'succeeded')
+    response = JsonResponse({
+        'status': job.status if current else 'cancelled',
+        'error': job.error_code if current else 'credential_changed',
+        'attempts': job.attempts,
+        'url': reverse('booking:openai_check_status', args=[job.pk]),
+        'next_operation_key': str(uuid.uuid4()),
+        'key_validated': valid,
+        'models': credential.available_models if valid else [],
+    })
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 @login_required

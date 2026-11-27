@@ -74,6 +74,9 @@ class Setlist(models.Model):
         on_delete=models.CASCADE,
         related_name='setlists',
     )
+    gig = models.ForeignKey('booking.BookingGig', null=True, blank=True,
+        on_delete=models.PROTECT, related_name='setlists')
+    use_gig_name = models.BooleanField(default=False)
     date = models.DateField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -186,6 +189,9 @@ class SongWizard(models.Model):
 
 class SiteSettings(models.Model):
     google_calendar_url = models.URLField(max_length=1000, blank=True, default='')
+    calendar_oauth_client_id = models.CharField(max_length=512, blank=True)
+    calendar_oauth_secret_ciphertext = models.TextField(blank=True)
+    calendar_oauth_redirect_uri = models.URLField(max_length=1000, blank=True)
     spotify_client_id = models.CharField(max_length=255, blank=True, default='')
     spotify_client_secret = models.CharField(max_length=255, blank=True, default='')
     getsongbpm_api_key = models.CharField(max_length=255, blank=True, default='')

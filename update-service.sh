@@ -63,18 +63,23 @@ git merge --ff-only "$RELEASE_SHA"
 .venv/bin/python manage.py collectstatic --noinput --verbosity 0
 .venv/bin/python manage.py booking_check
 # Unit installation/upgrades stay explicit to preserve operator customizations.
-# Existing ICS and Google timers are independent of the per-band Booking toggle.
+# Retire the legacy feed timer on upgrades while keeping its unit files for rollback.
+if [[ "$(systemctl show --property=LoadState --value bandmate-calendar-sync.timer)" == loaded ]]; then
+    systemctl disable bandmate-calendar-sync.timer
+fi
 for unit in "${ACTIVE_UNITS[@]}"; do
     case "$unit" in
+        bandmate-calendar-sync.timer) ;;
         *.timer|booking-worker.service|bandmate.service) systemctl start "$unit" ;;
         *) ;; # Do not replay one-shot work; the restored timer will schedule it.
     esac
 done
 for unit in "${ACTIVE_UNITS[@]}"; do
     case "$unit" in
+        bandmate-calendar-sync.timer) ;;
         *.timer|booking-worker.service|bandmate.service) systemctl is-active --quiet "$unit" ;;
     esac
 done
 MAINTENANCE=0
 printf 'completed=%s\n' "$(date -u +%Y%m%dT%H%M%SZ)" >> "$RELEASE_DIR/release.txt"
-echo 'Update complete. Verify login, songs, setlists, ICS and per-band feature access.'
+echo 'Update complete. Verify login, songs, setlists, Google Calendar and per-band feature access.'

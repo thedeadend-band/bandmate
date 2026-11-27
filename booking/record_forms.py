@@ -1,8 +1,8 @@
 from django import forms
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
-from .models import (BookingOrganization, BookingVenue, BookingContact, BookingEventSeries,
-                     BookingOpportunity, BookingFollowUp, BookingSuppression, BookingArtistReference, BookingArtistGig)
+from .models import (BookingLocation, BookingContact, BookingContactLocation, BookingOpportunity, BookingFollowUp,
+                     BookingSuppression, BookingArtistReference, BookingArtistGig)
 from .services.records import canonical_url, normalized
 
 
@@ -30,49 +30,72 @@ class RecordForm(forms.ModelForm):
 COMMON = ['name', 'city', 'website', 'tags', 'notes']
 
 
-class OrganizationForm(RecordForm):
-    class Meta:
-        model = BookingOrganization
-        fields = COMMON + ['category']
-
-
-class VenueForm(RecordForm):
-    class Meta:
-        model = BookingVenue
-        fields = COMMON + ['organization', 'address', 'latitude', 'longitude', 'location_evidence']
-
-
 class ContactForm(RecordForm):
+    locations = forms.ModelMultipleChoiceField(queryset=BookingLocation.objects.none(), required=False,
+        help_text='Select one or more locations. Use Command on Mac or Ctrl on Windows to select multiple.')
+
     class Meta:
         model = BookingContact
-        fields = COMMON + ['organization', 'venue', 'email', 'role', 'phone']
+        fields = ['name', 'website', 'tags', 'notes', 'email', 'phone', 'locations']
+
+    def __init__(self, *args, group, **kwargs):
+        super().__init__(*args, group=group, **kwargs)
+        self.fields['locations'].queryset = BookingLocation.objects.filter(group=group, is_archived=False).exclude(
+            pk__in=BookingContactLocation.objects.filter(group=group).exclude(contact_id=self.instance.pk).values('location_id')
+        ).order_by('name')
+        if self.instance.pk:
+            self.initial['locations'] = self.instance.locations.filter(group=group, is_archived=False)
 
 
-class SeriesForm(RecordForm):
+class LocationForm(RecordForm):
+    contact = forms.ModelChoiceField(queryset=BookingContact.objects.all(), required=False, label='Booking contact')
+
+    def __init__(self, *args, group, **kwargs):
+        super().__init__(*args, group=group, **kwargs)
+        if self.instance.pk and 'contact' not in self.initial:
+            self.initial['contact'] = BookingContactLocation.objects.filter(group=group, location=self.instance).values_list('contact_id', flat=True).first()
+
+    def clean_contact(self):
+        if self.instance.pk and 'contact' not in self.data:
+            return self.fields['contact'].queryset.filter(pk=self.initial.get('contact')).first()
+        return self.cleaned_data['contact']
+
     class Meta:
-        model = BookingEventSeries
-        fields = COMMON + ['organization', 'venue', 'season']
+        model = BookingLocation
+        fields = ['name', 'location_type', 'address', 'city', 'state', 'website', 'tags', 'notes', 'contact', 'longitude', 'latitude', 'location_evidence']
 
 
 class OpportunityForm(RecordForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['response_status'].required = False
+        self.fields['venue'].required = self.fields['event_date'].required = True
+
+    def clean(self):
+        values = super().clean()
+        if values.get('event_date'):
+            self.instance.event_year = values['event_date'].year
+        location = values.get('venue')
+        if location:
+            contact = location.contacts.filter(group=self.instance.group, is_archived=False).first()
+            if contact is None:
+                self.add_error('venue', 'Choose a location with a booking contact.')
+            else:
+                self.instance.contact = contact
+        return values
 
     def clean_response_status(self):
         return self.cleaned_data.get('response_status') or 'unknown'
 
     class Meta:
         model = BookingOpportunity
-        fields = COMMON + ['organization', 'venue', 'contact', 'series', 'event_year', 'category', 'stage',
-            'priority', 'event_date', 'application_open_date', 'verified_deadline', 'deadline_source',
-            'deadline_excerpt', 'predicted_window_start', 'predicted_window_end', 'prediction_reason', 'assigned_to',
-            'genres', 'prior_booking', 'response_status', 'history_evidence', 'expected_fee', 'fee_evidence']
-        labels = {'deadline_source': 'Application dates source', 'deadline_excerpt': 'Application dates excerpt'}
-        help_texts = {'verified_deadline': 'Use only a published deadline for this event cycle. Previous-year dates belong in a predicted window.',
+        fields = ['name', 'notes', 'venue', 'stage',
+            'priority', 'event_date', 'application_url', 'application_open_date', 'verified_deadline', 'deadline_source',
+            'deadline_excerpt', 'prior_booking', 'response_status', 'history_evidence', 'expected_fee', 'fee_evidence']
+        labels = {'venue': 'Location', 'deadline_source': 'Application dates source', 'deadline_excerpt': 'Application dates excerpt'}
+        help_texts = {'verified_deadline': 'Use only a published deadline for this event cycle.',
             'application_open_date': 'Use only a published opening date, with source evidence below.',
-            'deadline_excerpt': 'Quote the source text identifying the opening date or deadline and relevant application cycle.',
-            'predicted_window_start': 'A forecast only; never shown as an official deadline.'}
+            'deadline_excerpt': 'Quote the source text identifying the opening date or deadline and relevant application cycle.'}
 
 
 class ArtistForm(RecordForm):
@@ -87,8 +110,7 @@ class ArtistGigForm(RecordForm):
         fields = COMMON + ['artist', 'venue', 'event_date', 'source_excerpt']
 
 
-FORMS = {'organizations': OrganizationForm, 'venues': VenueForm, 'contacts': ContactForm,
-         'series': SeriesForm, 'opportunities': OpportunityForm, 'artists': ArtistForm, 'artist_gigs': ArtistGigForm}
+FORMS = {'locations': LocationForm, 'contacts': ContactForm, 'opportunities': OpportunityForm, 'artists': ArtistForm, 'artist_gigs': ArtistGigForm}
 
 
 class FollowUpForm(forms.ModelForm):

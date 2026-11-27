@@ -38,13 +38,19 @@ class PublicEventSource(Protocol):
     def candidates(self, text: str, url: str) -> list[dict]: ...
 
 
-def public_address(url):
+def validate_source_url(url):
     url = canonical_url(url)
     parsed = urlsplit(url)
     if parsed.scheme != 'https' or parsed.port not in (None, 443):
         raise ProviderError('https_public_urls_only')
     if any(key in parsed.query.casefold() for key in ['token=', 'api_key=', 'apikey=', 'signature=', 'password=', 'access_key=']):
         raise ProviderError('credential_url_rejected')
+    return url
+
+
+def public_address(url):
+    url = validate_source_url(url)
+    parsed = urlsplit(url)
     try:
         addresses = socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)
         ips = {address[4][0] for address in addresses}
@@ -141,7 +147,7 @@ class SiteFetcher:
 class SourceParser(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.title, self.text, self.structured = [], [], []
+        self.title, self.text, self.structured, self.links = [], [], [], []
         self.in_title, self.script, self.ignored = False, None, 0
 
     def handle_starttag(self, tag, attrs):
@@ -149,8 +155,12 @@ class SourceParser(HTMLParser):
             self.in_title = True
         if tag in ('script', 'style'):
             self.ignored += 1
-        if tag == 'script' and dict(attrs).get('type', '').lower() == 'application/ld+json':
+        if tag == 'script' and (dict(attrs).get('type') or '').lower() == 'application/ld+json':
             self.script = []
+        if tag == 'a' and not self.ignored and len(self.links) < 100:
+            href = dict(attrs).get('href')
+            if href and len(href) <= 1000:
+                self.links.append(href)
 
     def handle_endtag(self, tag):
         if tag == 'title':
@@ -239,17 +249,18 @@ def extract_candidates(text, url, content_type='text/html'):
     return rows
 
 
-def discover(job, fetcher=None):
-    run = live_run(job)
-    source = run.scope['url']
-    if SuppressionIndex(job.group).blocks_source(url=source):
-        raise ProviderError('source_suppressed')
+def fetch_source(job, source, fetcher=None):
     def check_url(url):
         live_run(job)
         if SuppressionIndex(job.group).blocks_source(url=url):
             raise ProviderError('source_suppressed')
-    fetcher = fetcher or SiteFetcher(before_request=check_url)
-    final_url, content_type, text = fetcher.fetch(source)
+    check_url(source)
+    return (fetcher or SiteFetcher(before_request=check_url)).fetch(source)
+
+
+def discover(job, fetcher=None):
+    run = live_run(job)
+    final_url, content_type, text = fetch_source(job, run.scope['url'], fetcher)
     rows = extract_candidates(text, final_url, content_type)
     with transaction.atomic():
         lock_band(job.group)

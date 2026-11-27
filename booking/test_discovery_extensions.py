@@ -14,7 +14,7 @@ from calendar_integrations.services.google import ProviderError
 from player.models import Group, GroupMembership
 from .models import (BookingSettings, BookingMembershipRole, BookingOpenAICredential, BookingResearchRun,
     BookingCandidate, BookingJob, BookingAIUsage, BookingBudgetReservation, BookingProviderRequest,
-    BookingProviderGate, BookingVenue, BookingOpportunity, BookingConversationReference, BookingSuppression,
+    BookingProviderGate, BookingLocation, BookingOpportunity, BookingConversationReference, BookingSuppression,
     BookingArtistReference, BookingArtistGig)
 from .services.records import digest
 from .services.research_jobs import new_preview, confirm_preview
@@ -94,12 +94,23 @@ class DiscoveryExtensionTests(TestCase):
         self.assertContains(page, 'Brave Search scope')
         self.assertContains(page, 'Portland rock cover bands')
         self.login(self.editor)
-        self.assertEqual(self.client.post(reverse('booking:research_preview', args=['web_search']), {}).status_code, 404)
+        self.assertEqual(self.client.get(reverse('booking:research_preview', args=['web_search'])).status_code, 200)
 
     @override_settings(BOOKING_BRAVE_KEY='')
     def test_unconfigured_provider_fails_closed(self):
         with self.assertRaisesMessage(ProviderError, 'provider_not_configured'):
             new_preview(self.a, self.manager, 'web_search', {'query': 'public'})
+
+    @override_settings(BOOKING_PROVIDER_BAND_DAILY_LIMIT=0)
+    def test_unconfigured_search_offers_public_url_instead_of_preview(self):
+        url = reverse('booking:research_preview', args=['web_search'])
+        for response in [self.client.get(url), self.client.post(url, {
+                'query': 'public concerts', 'category': 'opportunities', 'limit': 5})]:
+            self.assertContains(response, 'Brave Search API key and positive daily search limits')
+            self.assertContains(response, reverse('booking:research_preview', args=['ai_url']))
+            self.assertNotContains(response, 'Preview scope')
+        self.assertFalse(BookingResearchRun.objects.exists())
+        self.assertFalse(BookingJob.objects.exists())
 
     def test_search_results_are_unverified_band_local_and_never_fetched(self):
         run = self.queued('web_search', {'query': 'public concerts', 'category': 'artists', 'limit': 5})
@@ -162,7 +173,7 @@ class DiscoveryExtensionTests(TestCase):
         return BookingCandidate.objects.get(run=run)
 
     def test_geocode_only_changes_coordinates_after_explicit_review(self):
-        venue = BookingVenue.objects.create(group=self.a, name='Public venue')
+        venue = BookingLocation.objects.create(group=self.a, name='Public venue')
         candidate = self.location_candidate(venue)
         self.assertContains(self.client.get(reverse('booking:candidate', args=[candidate.pk])), 'Public venue')
         venue.refresh_from_db()
@@ -176,12 +187,12 @@ class DiscoveryExtensionTests(TestCase):
         self.assertEqual(self.client.post(url, {'confirm': 'reviewed_location'}).status_code, 404)
 
     def test_geocode_rejects_cross_band_stale_and_suppressed_venues(self):
-        venue = BookingVenue.objects.create(group=self.a, name='Public venue')
+        venue = BookingLocation.objects.create(group=self.a, name='Public venue')
         candidate = self.location_candidate(venue)
         self.login(group=self.b)
         self.assertEqual(self.client.post(reverse('booking:apply_location', args=[candidate.pk]), {'confirm': 'reviewed_location'}).status_code, 404)
         self.login()
-        BookingVenue.objects.filter(pk=venue.pk).update(revision=2)
+        BookingLocation.objects.filter(pk=venue.pk).update(revision=2)
         self.assertEqual(self.client.post(reverse('booking:apply_location', args=[candidate.pk]), {'confirm': 'reviewed_location'}).status_code, 400)
 
     def test_geocode_center_stale_settings_are_not_overwritten(self):
@@ -395,17 +406,6 @@ class DiscoveryExtensionTests(TestCase):
         self.login(group=self.b)
         self.assertEqual(self.client.post(reverse('booking:source_preview', args=[candidate.pk])).status_code, 404)
 
-    def test_schedule_frequency_is_validated_and_ai_cannot_be_scheduled(self):
-        from .models import BookingResearchSchedule
-        candidate = self.candidate()
-        url = reverse('booking:research_schedule', args=[candidate.run_id])
-        data = {'enable': 'yes', 'consent': 'weekly_same_url', 'interval_days': '1'}
-        self.assertEqual(self.client.post(url, data).status_code, 302)
-        self.assertEqual(BookingResearchSchedule.objects.get().interval_days, 1)
-        self.assertEqual(self.client.post(url, dict(data, interval_days='0')).status_code, 400)
-        run = self.ai_run(candidate)
-        self.assertEqual(self.client.post(reverse('booking:research_schedule', args=[run.pk]), data).status_code, 404)
-
     def test_changed_key_generation_and_pricing_stop_queued_ai(self):
         run = self.ai_run()
         BookingOpenAICredential.objects.filter(group=self.a).update(generation=2)
@@ -425,7 +425,7 @@ class DiscoveryExtensionTests(TestCase):
         self.assertEqual(str(raised.exception), 'public_provider_transport')
 
     def test_geocode_suppression_before_worker_prevents_disclosure(self):
-        venue = BookingVenue.objects.create(group=self.a, name='Do not geocode')
+        venue = BookingLocation.objects.create(group=self.a, name='Do not geocode')
         self.queued('geocode', {'query': 'Private pending place', 'venue_id': venue.pk, 'venue_revision': venue.revision})
         BookingSuppression.objects.create(group=self.a, kind='identity', value=str(venue.identity), reason='Restricted')
         with patch('booking.services.providers.OpenCageGeocoder.locate') as locate:
@@ -434,7 +434,7 @@ class DiscoveryExtensionTests(TestCase):
 
     def test_embedded_artist_and_venue_names_follow_suppression(self):
         from .services.records import SuppressionIndex, remember_aliases
-        venue = BookingVenue.objects.create(group=self.a, name='Restricted stage', city='Portland')
+        venue = BookingLocation.objects.create(group=self.a, name='Restricted stage', city='Portland')
         remember_aliases(venue)
         BookingSuppression.objects.create(group=self.a, kind='identity', value=str(venue.identity), reason='Restricted')
         self.assertTrue(SuppressionIndex(self.a).blocks_proposal({'name': 'New artist gig',
@@ -455,10 +455,10 @@ class DiscoveryExtensionTests(TestCase):
         from .services.ranking import assess
         config = BookingSettings.objects.get(group=self.a)
         config.genres = 'Rock, Alternative'
-        row = BookingOpportunity(group=self.a, name='Known venue', event_year=2027, genres='rock',
+        row = BookingOpportunity(group=self.a, name='Known venue', event_year=2027,
             prior_booking=True, response_status='responded', history_evidence='Played in 2025; booker replied to the 2026 inquiry.')
         score = assess(row, config)
-        self.assertEqual(score['score'], 60)
+        self.assertEqual(score['score'], 50)
         self.assertTrue(any('previous booking' in reason for reason in score['reasons']))
         row.stage = 'closed'
-        self.assertEqual(assess(row, config)['score'], 10)
+        self.assertEqual(assess(row, config)['score'], 0)

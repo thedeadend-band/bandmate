@@ -1,0 +1,9 @@
+{% load static %}
+<section data-coordinate-lookup="{{ lookup_url }}" data-latitude="{{ latitude_field|default:'latitude' }}" data-longitude="{{ longitude_field|default:'longitude' }}">
+  <div hidden>{% csrf_token %}</div>
+  <button type="button" class="btn btn-secondary" data-coordinate-start>Find location coordinates</button>
+  <progress aria-label="Finding location coordinates" data-coordinate-progress hidden></progress>
+  <p role="status" aria-live="polite" data-coordinate-status></p>
+  <p data-coordinate-evidence hidden></p>
+</section>
+<script defer src="{% static 'booking/coordinate_lookup.js' %}"></script>

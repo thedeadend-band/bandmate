@@ -1,0 +1,48 @@
+{% extends "player/base.html" %}
+{% load static %}
+{% block title %}Booking · Jobs{% endblock %}
+{% block content %}
+<div class="section-header"><h1 class="page-title">Booking · Jobs</h1></div>
+<h2>Manual Runs</h2>
+<div class="feature-table-scroll booking-table"><table class="feature-table" aria-label="AI jobs">
+<thead><tr><th>Start</th><th>Job</th></tr></thead><tbody>
+{% for kind, description, active, result_label in ai_jobs %}
+{% if kind.value == 'ai_url' %}
+<tr><td>
+{% if active %}<button class="btn btn-secondary" aria-label="Start {{ kind.label }}" disabled><span aria-hidden="true">▶</span></button>
+{% else %}<a class="btn btn-secondary" href="{% url 'booking:research_preview' kind.value %}" aria-label="Start {{ kind.label }}"><span aria-hidden="true">▶</span></a>{% endif %}
+</td><td>{{ kind.label }}<br><small>{{ description }}</small>{% if active %}<p>In progress</p>{% endif %}
+</td></tr>
+{% else %}
+<tr><td><button class="btn btn-secondary" type="submit" form="booking-job-{{ kind.value }}" aria-label="Start {{ kind.label }}"{% if active %} disabled{% endif %}><span aria-hidden="true">▶</span></button></td>
+<td>{{ kind.label }}<br><small>{{ description }}</small>
+<form id="booking-job-{{ kind.value }}" method="post" action="{% url 'booking:research_preview' kind.value %}" class="feature-actions">
+{% csrf_token %}
+{% if active %}<span>In progress</span>{% endif %}
+{% if result_label and not active %}
+<label>Target {{ result_label }} <input type="number" name="target" min="1" max="{{ max_target_results }}" placeholder="Optional" class="form-input" style="width: 6.5rem;"></label>
+{% endif %}
+{% if kind.value == 'ai_locations' and not active %}<label><input type="checkbox" name="city_search" value="yes"> Search city by city (U.S.)</label>{% endif %}
+</form></td></tr>
+{% endif %}
+{% endfor %}
+</tbody></table></div>
+<h2>Automated Runs</h2>
+<p>Peer Search → Location Search → Opportunity Search. Each search gets one third of the run limit. Targets are rounded down to fit whole requests.</p>
+{% if automation and automation.enabled %}
+<p>Every {{ automation.interval_days }} day{{ automation.interval_days|pluralize }} · Next run <time data-automation-next-run datetime="{{ automation.next_due|date:'c' }}">{{ automation.next_due }} UTC</time> · Limit ${{ automation.budget_usd }}</p>
+{% else %}<p>Automation is off.</p>{% endif %}
+{% if latest_cycle %}<p>Latest automated run · {{ latest_cycle.status|capfirst }} · Target {{ latest_cycle.target }} per search{% if latest_cycle.current_run_id %} · <a href="{% url 'booking:research_run' latest_cycle.current_run_id %}">{{ latest_cycle.current_run.get_kind_display }}</a>{% endif %}</p>{% endif %}
+{% if automation.last_error %}<p role="status">{{ automation.last_error }}</p>{% endif %}
+{% if automation_form %}
+<form method="post" class="wiz-form" data-automation-settings>
+  {% csrf_token %}{% include "player/feature_form_fields.html" with form=automation_form %}
+  <button type="submit" class="btn btn-add">Save automated schedule</button>
+</form>
+{% endif %}
+<script defer src="{% static 'booking/automation_settings.js' %}"></script>
+<h2>Recent runs</h2>
+<div class="feature-table-scroll booking-table"><table class="feature-table" aria-label="Recent runs">
+<thead><tr><th>Research job</th><th>Started</th><th>Status</th></tr></thead>
+<tbody>{% for run in runs %}<tr><td><a href="{% url 'booking:research_run' run.pk %}">{{ run.get_kind_display }}</a></td><td>{{ run.created_at }}</td><td>{{ run.status }}{% if run.last_error_code %} · {{ run.last_error_code }}{% endif %}</td></tr>{% empty %}<tr><td colspan="3">No research runs.</td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

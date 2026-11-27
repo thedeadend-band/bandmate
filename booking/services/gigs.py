@@ -4,12 +4,14 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from player.models import Setlist
 from player.group_permissions import audit
-from booking.models import BookingOpportunity, BookingGigPlan, BookingRehearsal, BookingResource, BookingMembershipRole
+from booking.models import BookingOpportunity, BookingGigPlan, BookingRehearsal
 from booking.permissions import require_booking
 from .records import EDIT_ROLES, SuppressionIndex, lock_band
 
 
 def ready(opportunity):
+    if hasattr(opportunity, 'gig'):
+        return opportunity.gig.cancelled_at is None
     return (not opportunity.is_archived and opportunity.stage == 'confirmed'
         and not SuppressionIndex(opportunity.group).blocked(opportunity))
 
@@ -48,22 +50,6 @@ def save_plan(group, actor, opportunity_id, data, *, create_setlist=False):
     plan.save()
     audit(group, actor, 'booking.gig.setlist_created' if create_setlist else 'booking.gig.saved', plan.identity)
     return plan
-
-
-@transaction.atomic
-def save_resource(group, actor, resource_id, data):
-    lock_band(group)
-    require_booking(actor, group, [BookingMembershipRole.Role.MANAGER])
-    row = get_object_or_404(BookingResource, group=group, pk=resource_id) if resource_id else BookingResource(group=group, revision=0)
-    if row.revision != data['revision']:
-        raise ValidationError('Resource changed. Reload and review the link again.')
-    for name in ('name', 'kind', 'url', 'notes', 'approved_for_outreach', 'is_archived'):
-        setattr(row, name, data[name])
-    row.revision += 1
-    row.full_clean()
-    row.save()
-    audit(group, actor, 'booking.resource.saved', row.identity, new=row.revision)
-    return row
 
 
 @transaction.atomic

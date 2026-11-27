@@ -19,7 +19,7 @@ from calendar_integrations.models import BandmateLocalCalendar, LocalEvent, Grou
 from calendar_integrations.services.google import ProviderError
 from player.models import Group, GroupMembership
 from .models import (BookingSettings, BookingMembershipRole, BookingGmailConnection, BookingOpenAICredential,
-    BookingContact, BookingOpportunity, BookingDraft, BookingTemplateVersion, BookingEmailTemplate,
+    BookingContact, BookingContactLocation, BookingLocation, BookingOpportunity, BookingDraft, BookingTemplateVersion, BookingEmailTemplate,
     BookingOutreachMessage, BookingJob, BookingSuppression, BookingReply, BookingConversationReference,
     BookingAIUsage, BookingBudgetReservation, BookingCalendarPublication, BookingResearchRun)
 from .services.connections import GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
@@ -31,14 +31,12 @@ from .services.records import digest
 
 
 @override_settings(BOOKING_SEND_DAILY_LIMIT=10, BOOKING_OPENAI_MODELS=('test-model',),
-    BOOKING_AI_PRICING={'test-model': {'input': '1', 'output': '2', 'version': 'test'}},
-    GMAIL_OAUTH_CLIENT_ID='test', GMAIL_OAUTH_CLIENT_SECRET='test',
-    GMAIL_OAUTH_REDIRECT_URI='https://bandmate.example/booking/gmail/callback/')
+    BOOKING_AI_PRICING={'test-model': {'input': '1', 'output': '2', 'version': 'test'}})
 class OutreachTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.a, cls.b = Group.objects.create(name='Band A'), Group.objects.create(name='Band B')
-        cls.manager = User.objects.create_user('outreach-manager')
+        cls.manager = User.objects.create_user('outreach-manager', is_staff=True)
         cls.editor = User.objects.create_user('outreach-editor')
         cls.viewer = User.objects.create_user('outreach-viewer')
         cls.staff = User.objects.create_user('outreach-staff', is_staff=True)
@@ -49,8 +47,10 @@ class OutreachTests(TestCase):
                 membership = GroupMembership.objects.create(group=group, user=user)
                 BookingMembershipRole.objects.create(membership=membership, role=role)
             contact = BookingContact.objects.create(group=group, name='Booker', email=f'booker{group.pk}@example.com')
+            venue = BookingLocation.objects.create(group=group, name='Summer Stage')
+            BookingContactLocation.objects.create(group=group, contact=contact, location=venue)
             BookingOpportunity.objects.create(group=group, name='Summer concert', event_year=2027,
-                contact=contact, stage='confirmed', event_date=date(2027, 7, 10))
+                contact=contact, venue=venue, stage='confirmed', event_date=date(2027, 7, 10))
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -60,6 +60,9 @@ class OutreachTests(TestCase):
         config = override_settings(BANDMATE_SECRET_KEY_FILE=str(vault)); config.enable(); self.addCleanup(config.disable)
         for group in (self.a, self.b):
             BookingGmailConnection.objects.create(group=group, mailbox=f'band{group.pk}@example.com',
+                oauth_client_id=f'client-{group.pk}',
+                oauth_secret_ciphertext=seal(group.pk, 'gmail-oauth-client', f'oauth-secret-{group.pk}'),
+                oauth_redirect_uri='https://bandmate.example/booking/gmail/callback/',
                 refresh_ciphertext=seal(group.pk, 'gmail-refresh', f'refresh-{group.pk}'),
                 is_connected=True, granted_scopes=[GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE])
             BookingOpenAICredential.objects.create(group=group, key_ciphertext=seal(group.pk, 'booking-openai', f'ai-{group.pk}'),
@@ -128,7 +131,7 @@ class OutreachTests(TestCase):
             self.assertEqual(self.client.post(reverse('booking:send', args=[draft.pk]), {}).status_code, 400)
         http.assert_not_called()
         self.login(self.editor)
-        self.assertEqual(self.client.get(reverse('booking:send', args=[draft.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse('booking:send', args=[draft.pk])).status_code, 200)
         client = Client(enforce_csrf_checks=True); client.force_login(self.manager)
         session = client.session; session['active_group_id'] = self.a.pk; session.save()
         self.assertEqual(client.post(reverse('booking:send', args=[draft.pk]), {}).status_code, 403)
@@ -486,7 +489,7 @@ class OutreachTests(TestCase):
         data = self.publication_data(calendar); data['target'] = f'google:{calendar.pk}'
         self.assertEqual(self.client.post(reverse('booking:publication', args=[opportunity.pk]), data).status_code, 302)
         operation = CalendarWriteOperation.objects.get()
-        BookingMembershipRole.objects.filter(membership__group=self.a, membership__user=self.manager).delete()
+        BookingSettings.objects.filter(group=self.a).update(enabled=False)
         client = Mock(); process_operation(operation, client=client)
         client.write.assert_not_called(); client.calendar.assert_not_called()
         operation.refresh_from_db(); self.assertEqual(operation.status, 'failed')
@@ -517,18 +520,6 @@ class OutreachTests(TestCase):
             process_batch()
         http.assert_not_called()
         self.assertEqual(BookingOutreachMessage.objects.get().error_code, 'sending_disabled')
-
-    def test_outreach_export_preserves_proof_and_excludes_other_bands(self):
-        message = self.approved(); other = self.approved(self.draft(self.b))
-        response = self.client.get(reverse('booking:outreach_export'))
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response['Cache-Control'], 'no-store')
-        rows = response.json()['messages']
-        self.assertEqual(len(rows), 1); self.assertEqual(rows[0]['content_hash'], message.content_hash)
-        self.assertNotIn('raw', rows[0]); self.assertNotIn('refresh_ciphertext', response.content.decode())
-        self.assertNotContains(response, other.mailbox)
-        self.login(self.viewer)
-        self.assertEqual(self.client.get(reverse('booking:outreach_export')).status_code, 404)
 
     def test_linked_publication_suppresses_only_duplicate_event_overlay(self):
         from datetime import datetime, timezone as dt_timezone

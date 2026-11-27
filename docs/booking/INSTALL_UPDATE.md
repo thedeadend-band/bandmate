@@ -94,8 +94,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now booking-worker.service booking-scheduler.timer bandmate-google-calendar-sync.timer
 ```
 
-Keep `bandmate-calendar-sync.timer` for ICS. The new Google timer is independent
-of Booking enablement. The worker takes a dedicated singleton file lock, not the
+The Google timer is independent of Booking enablement. The update script
+retires the legacy feed timer. Connect and select Google calendars to replace
+any corresponding feeds. The worker takes a dedicated singleton file lock, not the
 audio queue lock. No service stores API keys in its unit/command line.
 
 Live Linux/systemd verification, service ownership and real credentials have not

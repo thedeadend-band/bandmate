@@ -1,33 +1,44 @@
 import json
 from datetime import timedelta
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from django.http import Http404
 from bandmate.credential_vault import VaultUnavailable
 from calendar_integrations.services.google import ProviderError
 from player.group_permissions import audit
-from booking.models import BookingJob, BookingResearchRun, BookingResearchSchedule, BookingMembershipRole, BookingGmailConnection
-from booking.permissions import require_booking, booking_role
+from booking.models import BookingJob, BookingResearchRun, BookingMembershipRole, BookingGmailConnection
+from booking.permissions import require_booking
 from .records import lock_band, digest
 from .connections import authorized
 from .imports import import_page, purge_messages
 from .discovery import discover
+from . import ai_research
 
-RESEARCH_KINDS = ('gmail_import', 'web_discovery', 'web_search', 'geocode', 'ai_extract', 'ai_draft')
+RESEARCH_KINDS = ('gmail_import', 'web_discovery', 'web_search', 'geocode', 'ai_extract', 'ai_draft', *ai_research.AI_RESEARCH_KINDS)
 
 
-def new_preview(group, actor, kind, scope):
+def new_preview(group, actor, kind, scope, *, automation=None):
     require_booking(actor, group, [BookingMembershipRole.Role.MANAGER])
     if kind not in RESEARCH_KINDS:
         raise ProviderError('unsupported_research')
     generation, mailbox_hash = 0, ''
+    if kind in ai_research.AI_RESEARCH_KINDS:
+        scope = ai_research.search_scope(group, kind, url=scope.get('url', ''), city_search=scope.get('city_search', False),
+            target=scope.get('target'))
+        generation = scope['credential_generation']
+        if automation:
+            scope['automation_cycle'] = automation.pk
+        if kind == 'ai_gmail':
+            mailbox_hash = digest(scope['mailbox'])
     if kind == 'ai_draft':
         from .draft_ai import draft_scope
         scope, _ = draft_scope(group, scope['draft_id'])
         generation = scope['credential_generation']
     if kind in ('web_search', 'geocode'):
         from .providers import configured
-        configured('brave' if kind == 'web_search' else 'opencage')
+        credential = configured('brave' if kind == 'web_search' else 'opencage', group)
+        scope = {**scope, 'provider_generation': credential.generation if credential else 0}
     if kind == 'ai_extract':
         from .extraction import extraction_scope
         # Build scope from server-side evidence and policy, never posted prices.
@@ -52,6 +63,15 @@ def confirm_preview(group, actor, run_id):
         return run
     if run.status != 'preview' or run.expires_at <= timezone.now():
         raise ProviderError('preview_expired')
+    if run.kind in ('web_search', 'geocode'):
+        from .providers import configured
+        credential = configured('brave' if run.kind == 'web_search' else 'opencage', group)
+        if (credential.generation if credential else 0) != run.scope.get('provider_generation', 0):
+            raise ProviderError('provider_settings_changed')
+    if run.kind in ai_research.AI_RESEARCH_KINDS:
+        ai_research.validate_scope(group, run.kind, run.scope)
+        if BookingResearchRun.objects.filter(group=group, kind=run.kind, status__in=['queued', 'running']).exists():
+            raise ProviderError('research_already_running')
     if run.kind == 'ai_draft':
         from .draft_ai import draft_scope
         if draft_scope(group, run.scope['draft_id'])[0] != run.scope:
@@ -68,7 +88,9 @@ def confirm_preview(group, actor, run_id):
         raise ProviderError('daily_research_limit')
     job = BookingJob.objects.create(group=group, actor=actor, kind=run.kind,
         idempotency_key=run.request_key, credential_generation=run.credential_generation, run_after=timezone.now())
-    run.job, run.status, run.expires_at = job, 'queued', timezone.now() + timedelta(days=2)
+    extended_search = run.scope.get('cities') or run.scope.get('request_limit', 1) > 1
+    run_days = 90 if extended_search else 30 if run.kind == 'ai_gmail' else 2
+    run.job, run.status, run.expires_at = job, 'queued', timezone.now() + timedelta(days=run_days)
     run.save(update_fields=['job', 'status', 'expires_at'])
     audit(group, actor, 'booking.research.approved', run.pk, new=run.kind)
     return run
@@ -79,6 +101,7 @@ def process_research_job(job):
     if not run:
         BookingJob.objects.filter(pk=job.pk, attempts=job.attempts).update(status='failed', error_code='missing_research_scope')
         return
+    extended_search = run.scope.get('cities') or run.scope.get('request_limit', 1) > 1
     result, error, retry = None, '', False
     try:
         authorized(job)
@@ -99,10 +122,21 @@ def process_research_job(job):
         elif job.kind == 'ai_draft':
             from .draft_ai import arrange
             result = arrange(job)
+        elif job.kind == 'ai_gmail':
+            result = ai_research.gmail_search(job)
+        elif job.kind == 'ai_url':
+            result = ai_research.url_search(job)
+        elif job.kind in ai_research.AI_RESEARCH_KINDS:
+            result = ai_research.web_search(job)
         authorized(job)
     except ProviderError as exc:
         error = exc.code
-        retry = job.kind not in ('ai_extract', 'ai_draft') and (exc.status in (429, 500, 502, 503, 504) or exc.code.endswith('_transport')) and run.failures < 3
+        retry = job.kind not in ('ai_extract', 'ai_draft', *ai_research.AI_RESEARCH_KINDS) and (
+            exc.status in (429, 500, 502, 503, 504) or exc.code.endswith('_transport')) and run.failures < 3
+        if (job.kind == 'ai_gmail' or extended_search) and error == 'daily_budget_paused':
+            retry = True
+        if extended_search and error == 'monthly_budget_paused':
+            retry = True
     except VaultUnavailable:
         error = 'vault_unavailable'
     except Exception:
@@ -123,39 +157,27 @@ def process_research_job(job):
         run.status, run.last_error_code = status, error
         run.completed_at = None if status == 'queued' else timezone.now()
         run.save(update_fields=['status', 'failures', 'last_error_code', 'completed_at'])
+        now = timezone.now()
+        if retry and error == 'daily_budget_paused':
+            midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            run_after = midnight + timedelta(days=1)
+        elif retry and error == 'monthly_budget_paused':
+            month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            run_after = (month_start + timedelta(days=32)).replace(day=1)
+        elif retry and run.scope.get('auto_apply') and error == 'provider_rate_limited':
+            run_after = now + timedelta(seconds=settings.BOOKING_PROVIDER_MIN_INTERVAL)
+        else:
+            run_after = now + timedelta(minutes=2 ** run.failures if retry else 0)
         BookingJob.objects.filter(pk=job.pk).update(status='pending' if status == 'queued' else status,
-            error_code=error, run_after=timezone.now() + timedelta(minutes=2 ** run.failures if retry else 0),
+            error_code=error, run_after=min(run_after, run.expires_at) if retry and extended_search else run_after,
             lease_until=None, finished_at=run.completed_at)
         if status != 'queued':
             audit(job.group, job.actor, 'booking.research.' + status, run.pk, new=job.kind)
 
 
 def enqueue_due():
-    count = 0
-    for schedule in BookingResearchSchedule.objects.filter(enabled=True, next_due__lte=timezone.now()).select_related('actor', 'group', 'source_run').order_by('next_due')[:25]:
-        with transaction.atomic():
-            lock_band(schedule.group)
-            current = BookingResearchSchedule.objects.get(pk=schedule.pk)
-            if not current.enabled or current.next_due > timezone.now():
-                continue
-            if not schedule.actor or booking_role(schedule.actor, schedule.group) != BookingMembershipRole.Role.MANAGER:
-                current.enabled = False
-                current.save(update_fields=['enabled'])
-                continue
-            # Recurring discovery only revisits the exact approved public URL.
-            # Gmail imports always require their own deliberate preview/consent.
-            if schedule.source_run.kind != 'web_discovery':
-                continue
-            run = new_preview(schedule.group, schedule.actor, 'web_discovery', schedule.source_run.scope)
-            try:
-                confirm_preview(schedule.group, schedule.actor, run.pk)
-                count += 1
-            except ProviderError:
-                run.status = 'failed'
-                run.last_error_code = 'daily_research_limit'
-                run.save(update_fields=['status', 'last_error_code'])
-            current.next_due = timezone.now() + timedelta(days=current.interval_days)
-            current.save(update_fields=['next_due'])
+    from .automation import enqueue_automation_due
+    count = enqueue_automation_due()
     # Retention applies even while Booking is OFF. It is local cleanup, never a
     # remote read or a reason to re-enable a band or schedule.
     from booking.models import BookingConversationReference

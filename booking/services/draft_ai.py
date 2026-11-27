@@ -37,7 +37,7 @@ def draft_scope(group, draft_id):
         raise ProviderError(str(exc)) from None
     if not config.ai_enabled:
         raise ProviderError('ai_disabled')
-    rates = pricing(config.ai_model)
+    rates = pricing(config)
     inputs, outputs = min(8192, settings.BOOKING_AI_MAX_INPUT_TOKENS), min(2048, config.max_output_tokens)
     if min(inputs, outputs) <= 0:
         raise ProviderError('ai_token_limit')

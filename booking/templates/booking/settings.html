@@ -1,10 +1,14 @@
 {% extends "player/base.html" %}
-{% block title %}Booking Setup – BandMate{% endblock %}
+{% block title %}Booking · Search Information{% endblock %}
 {% block content %}
-<a href="{% url 'booking:overview' %}" class="back-link">Back to Booking</a>
-<div class="wiz-content feature-content"><h1 class="page-title">Booking setup · {{ active_group.name }}</h1>
+<a href="{% url 'booking:preferences' %}" class="back-link">Back to Preferences</a>
+<div class="wiz-content feature-content"><h1 class="page-title">Booking · Search Information</h1>
 <form method="post" class="wiz-form">{% csrf_token %}{% include "player/feature_form_fields.html" %}
-<button class="btn btn-add" type="submit">Save preferences</button></form>
-<h2>Connections</h2><p><a href="{% url 'booking:connections' %}">Manage this band's OpenAI key, limits and Gmail connection</a></p>
+<button class="btn btn-add" type="submit">Save search information</button></form>
+{% if config.search_latitude == None and config.search_longitude == None %}
+{% url 'booking:search_coordinates' as lookup_url %}
+{% include "booking/coordinate_lookup.html" with lookup_url=lookup_url latitude_field='search_latitude' longitude_field='search_longitude' %}
+{% endif %}
+
 </div>
 {% endblock %}

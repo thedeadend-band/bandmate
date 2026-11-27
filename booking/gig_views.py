@@ -1,24 +1,24 @@
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
+from django import forms
+from django.db import transaction
 from django.http import HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
-from .models import BookingOpportunity, BookingGigPlan, BookingRehearsal, BookingResource, BookingMembershipRole
+from .models import BookingOpportunity, BookingGigPlan, BookingRehearsal, BookingResource, BookingMembershipRole, BookingSettings
 from .permissions import require_booking
-from .gig_forms import GigPlanForm, RehearsalForm, ResourceForm
+from .gig_forms import GigPlanForm, RehearsalForm
 from .services import gigs
-from .services.records import EDIT_ROLES, SuppressionIndex
+from .services.records import EDIT_ROLES, canonical_url, lock_band
+from player.group_permissions import audit
 
 
 @login_required
 @require_GET
 def directory(request):
     require_booking(request.user, request.active_group)
-    index = SuppressionIndex(request.active_group)
-    rows = BookingOpportunity.objects.filter(group=request.active_group, is_archived=False,
-        stage='confirmed').select_related('bookinggigplan__setlist').order_by('event_date', 'name')
-    return render(request, 'booking/gigs.html', {'nav_active': 'booking',
-        'rows': [row for row in rows if not index.blocked(row)]})
+    return redirect('gig_list')
 
 
 @login_required
@@ -32,6 +32,8 @@ def detail(request, opportunity_id):
     form = GigPlanForm(request.POST if request.method == 'POST' else None, group=request.active_group, initial=initial)
     status = 200
     if request.method == 'POST':
+        if hasattr(opportunity, 'gig'):
+            return redirect(opportunity.gig)
         require_booking(request.user, request.active_group, EDIT_ROLES)
         if form.is_valid():
             try:
@@ -54,39 +56,44 @@ def detail(request, opportunity_id):
     return render(request, 'booking/gig.html', {'nav_active': 'booking', 'opportunity': opportunity,
         'plan': plan, 'form': form, 'can_prepare': can_prepare, 'can_edit': role in EDIT_ROLES,
         'can_edit_setlist': plan and plan.setlist and (plan.setlist.owner_id == request.user.pk or request.user.is_staff),
-        'rehearsals': BookingRehearsal.objects.filter(group=request.active_group, opportunity=opportunity).select_related('setlist').order_by('date', 'pk'),
-        'resources': BookingResource.objects.filter(group=request.active_group, is_archived=False).order_by('kind', 'name')}, status=status)
+        'rehearsals': BookingRehearsal.objects.filter(group=request.active_group, opportunity=opportunity).select_related('setlist').order_by('date', 'pk')}, status=status)
 
 
 @login_required
 @require_GET
 def resources(request):
-    role = require_booking(request.user, request.active_group)
-    return render(request, 'booking/resources.html', {'nav_active': 'booking',
-        'is_manager': role == BookingMembershipRole.Role.MANAGER,
-        'rows': BookingResource.objects.filter(group=request.active_group).order_by('is_archived', 'kind', 'name')})
+    require_booking(request.user, request.active_group)
+    return redirect(reverse('booking:drafts') + '#epk')
+
+
+class EPKForm(forms.Form):
+    epk_url = forms.URLField(max_length=1000, required=False, label='EPK link', assume_scheme='https',
+        widget=forms.URLInput(attrs={'class': 'form-input'}))
+
+    def clean_epk_url(self):
+        url = self.cleaned_data['epk_url']
+        return canonical_url(url) if url else ''
 
 
 @login_required
 @require_http_methods(['GET', 'POST'])
 def resource_edit(request, resource_id=None):
-    require_booking(request.user, request.active_group, [BookingMembershipRole.Role.MANAGER])
-    row = get_object_or_404(BookingResource, group=request.active_group, pk=resource_id) if resource_id else BookingResource(group=request.active_group)
-    form = ResourceForm(request.POST if request.method == 'POST' else None, instance=row,
-        initial={'revision': row.revision if row.pk else 0})
-    status = 200
-    if request.method == 'POST':
-        if form.is_valid():
-            try:
-                gigs.save_resource(request.active_group, request.user, resource_id, form.cleaned_data)
-                return redirect('booking:resources')
-            except ValidationError as exc:
-                form.add_error(None, exc)
-                status = 409
-        else:
-            status = 400
+    group = request.active_group
+    require_booking(request.user, group, [BookingMembershipRole.Role.MANAGER])
+    if resource_id:
+        get_object_or_404(BookingResource, group=group, pk=resource_id)
+        return redirect('booking:epk_edit')
+    config = BookingSettings.objects.get(group=group)
+    form = EPKForm(request.POST if request.method == 'POST' else None, initial={'epk_url': config.epk_url})
+    if request.method == 'POST' and form.is_valid():
+        with transaction.atomic():
+            lock_band(group)
+            require_booking(request.user, group, [BookingMembershipRole.Role.MANAGER])
+            BookingSettings.objects.filter(pk=config.pk).update(epk_url=form.cleaned_data['epk_url'])
+            audit(group, request.user, 'booking.epk.updated')
+        return redirect(reverse('booking:drafts') + '#epk')
     return render(request, 'booking/outreach_form.html', {'nav_active': 'booking', 'form': form,
-        'title': 'Edit resource' if resource_id else 'Add resource link', 'button': 'Save reviewed resource'}, status=status)
+        'title': 'Booking · Edit EPK link', 'button': 'Save EPK link'}, status=400 if form.errors else 200)
 
 
 @login_required

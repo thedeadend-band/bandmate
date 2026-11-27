@@ -1,6 +1,6 @@
 """Transparent ranking using only known coordinates, dates and saved priority."""
-from math import radians, sin, cos, asin, sqrt
 from django.utils import timezone
+from .geography import distance_miles
 from .records import normalized
 
 
@@ -10,9 +10,7 @@ def assess(opportunity, config):
     distance = None
     venue = opportunity.venue
     if venue and venue.latitude is not None and venue.longitude is not None and config.search_latitude is not None and config.search_longitude is not None:
-        a, b, c, d = map(radians, map(float, [config.search_latitude, config.search_longitude, venue.latitude, venue.longitude]))
-        haversine = sin((c - a) / 2) ** 2 + cos(a) * cos(c) * sin((d - b) / 2) ** 2
-        distance = 3958.7613 * 2 * asin(sqrt(min(1, max(0, haversine))))
+        distance = distance_miles(config.search_latitude, config.search_longitude, venue.latitude, venue.longitude)
         if distance <= config.radius_miles:
             score += 20
             reasons.append('Within straight-line radius: +20')
@@ -26,12 +24,6 @@ def assess(opportunity, config):
             score += 15
             reasons.append('Verified deadline within 60 days: +15')
     # These are human-reviewed facts, never an inferred promise of suitability.
-    import re
-    tokens = lambda value: {part.strip().casefold() for part in re.split(r'[,;]', value) if part.strip()}
-    matches = tokens(config.genres) & tokens(opportunity.genres)
-    if matches:
-        score += 10
-        reasons.append('Matching saved genres (' + ', '.join(sorted(matches)) + '): +10')
     if opportunity.prior_booking and opportunity.history_evidence:
         score += 20
         reasons.append('Documented previous booking: +20')
@@ -46,7 +38,7 @@ def assess(opportunity, config):
         reasons.append('Closed or declined application: −50')
     if opportunity.expected_fee is not None:
         reasons.append('Expected fee recorded; no currency or fee weighting assumed')
-    excluded = normalized(opportunity.city or (venue.city if venue else '')) in {
+    excluded = normalized((venue.city if venue else '')) in {
         normalized(city) for city in config.excluded_cities.split(',') if city.strip()}
     if excluded:
         score -= 30

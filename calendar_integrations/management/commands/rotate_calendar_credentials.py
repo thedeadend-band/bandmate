@@ -1,6 +1,7 @@
 from django.core.management.base import BaseCommand, CommandError
 from bandmate.credential_vault import rotate, VaultUnavailable
 from calendar_integrations.models import CalendarGoogleAccount, GoogleOAuthState
+from player.models import SiteSettings
 
 
 class Command(BaseCommand):
@@ -9,7 +10,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         count = 0
         try:
-            for model, field in [(CalendarGoogleAccount, 'refresh_ciphertext'), (GoogleOAuthState, 'verifier_ciphertext')]:
+            for model, field in [(CalendarGoogleAccount, 'refresh_ciphertext'), (GoogleOAuthState, 'verifier_ciphertext'),
+                                 (SiteSettings, 'calendar_oauth_secret_ciphertext')]:
                 for row in model.objects.exclude(**{field: ''}).iterator():
                     original = getattr(row, field)
                     replacement = rotate(original)

@@ -1,0 +1,93 @@
+{% if error %}<p class="error-text" role="alert">{{ error }}</p>{% endif %}
+<h2>OpenAI</h2>
+<p>Use a separate OpenAI project and key for this band. A saved label cannot verify ownership or billing isolation. Keys are never shared between bands.</p>
+<p><a href="https://platform.openai.com/settings/organization/projects" target="_blank" rel="noopener noreferrer">OpenAI projects and usage</a></p>
+{% if credential.key_ciphertext %}
+<p>Saved key fingerprint: <code>{{ fingerprint }}</code>. Project label: {{ credential.project_label|default:"Not set" }}.</p>
+{% else %}<p>No key saved for this band.</p>{% endif %}
+<h3>{% if credential.key_ciphertext %}Replace API key{% else %}Add OpenAI API key{% endif %}</h3>
+<form method="post" action="{% url 'booking:connections' %}" class="wiz-form">{% csrf_token %}<input type="hidden" name="action" value="key">
+{% include "player/feature_form_fields.html" with form=key_form %}<button class="btn btn-add" type="submit">Save encrypted key</button></form>
+{% if credential.key_ciphertext %}
+<div class="feature-actions">
+  <form method="post" action="{% url 'booking:test_connection' 'openai' %}" data-openai-check{% if active_openai_check %} data-status-url="{% url 'booking:openai_check_status' active_openai_check.pk %}"{% endif %}>
+    {% csrf_token %}
+    <input type="hidden" name="operation_key" value="{{ openai_test_key }}">
+    <button type="submit" class="btn btn-secondary"{% if active_openai_check %} disabled{% endif %}>Test key connection</button>
+  </form>
+  <form method="post" action="{% url 'booking:remove_key' %}">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-secondary">Remove key and disable AI</button>
+  </form>
+</div>
+<p class="booking-test-status" role="status">
+  <span class="booking-test-spinner" aria-hidden="true"{% if not active_openai_check %} hidden{% endif %}></span>
+  <span data-openai-result>{% if active_openai_check %}Waiting for the OpenAI connection test…{% else %}Connection test: {{ credential.test_status }}.{% endif %}</span>
+</p>
+{% endif %}
+<h3>AI limits</h3>
+<p>AI starts disabled. Zero limits block inference. Daily and monthly limits use UTC. Candidate extraction requires configured model pricing and a separate approval for the excerpt and estimated cost. A key test does not enable AI.</p>
+<p data-ai-hint{% if policy_form.key_validated and credential.available_models %} hidden{% endif %}>{% if not policy_form.key_validated %}Save and validate an API key to enable AI and edit its limits.{% elif not credential.available_models %}No allowed models were found. Configure the model allowlist and validate the key again.{% endif %}</p>
+<form method="post" action="{% url 'booking:connections' %}" class="wiz-form" data-ai-policy>
+  {% csrf_token %}<input type="hidden" name="action" value="policy">
+  <div class="form-group">
+    <label>{{ policy_form.ai_enabled }} Enable AI</label>
+    {{ policy_form.ai_enabled.errors }}{{ policy_form.non_field_errors }}
+  </div>
+  <fieldset class="booking-ai-fields" data-key-valid="{{ policy_form.key_validated|yesno:'true,false' }}"{% if not policy_form.key_validated or not policy_form.ai_enabled.value %} disabled{% endif %}>
+    <legend>Model and limits</legend>
+    {% for field in policy_form %}{% if field.name != 'ai_enabled' %}
+    <div class="form-group">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>
+    {% endif %}{% endfor %}
+  </fieldset>
+  <button class="btn btn-add" type="submit">Save AI settings</button>
+</form>
+{% load static %}<script defer src="{% static 'booking/ai_policy.js' %}"></script>
+<p><a href="{% url 'booking:usage' %}">View usage and estimates</a></p>
+<h3>OpenAI model allowlist and pricing</h3>
+<form method="post" action="{% url 'booking:connections' %}" class="wiz-form">
+  {% csrf_token %}<input type="hidden" name="action" value="model_pricing">
+  {% include "player/feature_form_fields.html" with form=pricing_form %}
+  <p>Run the key connection test again after adding a model.</p>
+  <button class="btn btn-add" type="submit">Save model pricing</button>
+</form>
+<h2 id="gmail-settings">Gmail</h2>
+{% if not gmail_configured %}
+<p role="status">Gmail setup is required. Register an OAuth web client with the Gmail API enabled and enter its settings for this band below.</p>
+{% endif %}
+<form method="post" action="{% url 'booking:connections' %}" class="wiz-form">
+  {% csrf_token %}<input type="hidden" name="action" value="gmail_oauth">
+  {% include "player/feature_form_fields.html" with form=gmail_form %}
+  {% if gmail.is_connected %}<p>Changing the OAuth settings disconnects the current mailbox. Reconnect it after saving.</p>{% endif %}
+  <button class="btn btn-add" type="submit">Save Gmail OAuth settings</button>
+</form>
+{% if gmail_configured and gmail.is_connected %}<p>Connected mailbox: <strong>{{ gmail.mailbox }}</strong>. {% if gmail_send_enabled %}Reviewed sending authorized.{% else %}Read-only authorization.{% endif %}</p>
+<form method="post" action="{% url 'booking:test_connection' 'gmail' %}">{% csrf_token %}
+<input type="hidden" name="operation_key" value="{{ gmail_test_key }}"><button class="btn btn-secondary" type="submit">Test Gmail connection</button></form>
+{% else %}<p>No active Gmail connection.</p>{% endif %}
+{% if gmail.last_error_code %}<p role="status">Connection needs attention: {{ gmail.last_error_code }}</p>{% endif %}
+<p>This connection is separate from Google Calendar. One mailbox can belong to only one band. Connecting stores the mailbox address and encrypted authorization. <a href="{% url 'booking:research' %}">Targeted history imports</a> require a separate preview and approval. Sending requires a separate authorization below and a review of every message.</p>
+{% if gmail_configured %}<form method="post" action="{% url 'booking:gmail_connect' %}" class="wiz-form">{% csrf_token %}
+<label><input type="checkbox" name="consent" value="read_profile" required> I authorize a read-only Gmail connection for {{ active_group.name }} and the profile check needed to verify its mailbox.</label>
+<button class="btn btn-add" type="submit">{% if gmail.is_connected %}Reconnect{% else %}Connect{% endif %} Gmail</button></form>
+{% if gmail.is_connected and not gmail_send_enabled %}<form method="post" action="{% url 'booking:gmail_connect' %}" class="wiz-form">{% csrf_token %}<label><input type="checkbox" name="consent" value="enable_reviewed_send" required> Add Gmail send permission for this verified mailbox. Each message still requires a band member's explicit approval.</label><button class="btn btn-secondary">Authorize reviewed sending</button></form>{% endif %}
+{% endif %}
+{% if gmail.is_connected %}<form method="post" action="{% url 'booking:gmail_disconnect' %}">{% csrf_token %}
+<button class="btn btn-secondary" type="submit">Disconnect and remove saved Gmail authorization</button></form>{% endif %}
+<p>Disconnect removes the active credential and mailbox address from BandMate and stops further imports. Previously imported excerpts remain until their approved expiry or removal in Booking Preferences. Connection audit records and secured database backups remain subject to the operator's retention policy. You can also revoke access in your Google account.</p>
+<div id="booking-public-providers">
+{% for provider, label, provider_form, saved, active in public_providers %}
+<h2>{{ label }}</h2>
+{% if provider == 'opencage' %}<p>Looks up coordinates for locations and the band’s search center.</p>
+{% else %}<p>Provides keyword search for the optional Brave Search workflow. Use an account that permits saving result excerpts.</p>{% endif %}
+<p role="status">{% if active %}{% if saved %}Using the key saved for this band.{% else %}Using server configuration.{% endif %}{% elif saved %}Key saved. Lookups are paused.{% else %}No active key for this band.{% endif %}</p>
+<form method="post" action="{% url 'booking:connections' %}" class="wiz-form">
+  {% csrf_token %}<input type="hidden" name="action" value="{{ provider }}">
+  {% include "player/feature_form_fields.html" with form=provider_form %}
+  <button class="btn btn-add" type="submit">Save {{ label }} settings</button>
+</form>
+{% endfor %}
+</div>
+<h2>Recent connection checks</h2>
+<p>Checks run in the Booking worker. The list shows the status at page load.</p>
+<ul>{% for job in jobs %}<li>{{ job.get_kind_display }} · {{ job.status }}{% if job.error_code %} · {{ job.error_code }}{% endif %} · {{ job.created_at }}</li>{% empty %}<li>No checks requested.</li>{% endfor %}</ul>

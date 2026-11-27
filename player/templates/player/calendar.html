@@ -4,9 +4,8 @@
 {% block content %}
 <div class="section-header">
   <h1 class="page-title">Calendar</h1>
-  {% if can_create_events %}<a href="{% url 'calendar_events:create' %}" class="btn btn-add">New event</a>{% endif %}
   {% if can_manage_calendars %}
-  <a href="{% url 'calendar_sources' %}" class="btn btn-secondary">Manage Calendars</a>
+  <a href="{% url 'calendar_integrations:sources' %}" class="btn btn-secondary">Manage Calendars</a>
   {% endif %}
 </div>
 
@@ -241,10 +240,10 @@
 <div class="empty-state">
   <h3>No calendar configured</h3>
   {% if can_manage_calendars %}
-  <p>Add an iCal source for {{ active_group.name }} to start using the calendar.</p>
-  <a href="{% url 'calendar_sources' %}" class="btn btn-add">Add Calendar</a>
+  <p>Connect a Google calendar or create a BandMate calendar for {{ active_group.name }}.</p>
+  <a href="{% url 'calendar_integrations:sources' %}" class="btn btn-add">Add Calendar</a>
   {% else %}
-  <p>A member of {{ active_group.name }} can add an iCal source.</p>
+  <p>A calendar manager can add a calendar for {{ active_group.name }}.</p>
   {% endif %}
 </div>
 {% endif %}

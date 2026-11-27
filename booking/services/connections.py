@@ -1,17 +1,54 @@
 """Per-band provider factories. Connection tests never perform model inference."""
+from urllib.parse import urlsplit
 from django.conf import settings
 from bandmate.credential_vault import unseal
 from calendar_integrations.services.google import http_json, ProviderError
-from booking.models import BookingOpenAICredential, BookingGmailConnection
-from booking.permissions import booking_role
-from booking.models import BookingMembershipRole
+from booking.models import BookingOpenAICredential, BookingGmailConnection, BookingSettings
+from booking.permissions import booking_role, can_manage_connections
+from booking.models import BookingJob
 
 GMAIL_READ_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly'
 GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send'
 
 
+def valid_gmail_redirect(value):
+    try:
+        callback = urlsplit(value)
+        # Google permits HTTP loopback callbacks for local development.
+        loopback = settings.DEBUG and callback.hostname in ('localhost', '127.0.0.1', '::1')
+        callback.port  # Reject malformed ports.
+        return bool(callback.hostname and callback.path == '/booking/gmail/callback/'
+            and not (callback.username is not None or callback.query or callback.fragment)
+            and (callback.scheme == 'https' or (callback.scheme == 'http' and loopback)))
+    except ValueError:
+        return False
+
+
+def gmail_configured(connection):
+    return bool(connection and connection.oauth_client_id and connection.oauth_secret_ciphertext
+        and valid_gmail_redirect(connection.oauth_redirect_uri))
+
+
+def gmail_client_parameters(connection):
+    if not gmail_configured(connection):
+        raise ProviderError('gmail_oauth_not_configured')
+    return {
+        'client_id': connection.oauth_client_id,
+        'client_secret': unseal(connection.group_id, 'gmail-oauth-client', connection.oauth_secret_ciphertext),
+    }
+
+
+def gmail_refresh_parameters(connection):
+    return {
+        **gmail_client_parameters(connection),
+        'refresh_token': unseal(connection.group_id, 'gmail-refresh', connection.refresh_ciphertext),
+        'grant_type': 'refresh_token',
+    }
+
+
 def authorized(job):
-    if not job.actor_id or booking_role(job.actor, job.group) != BookingMembershipRole.Role.MANAGER:
+    permits = can_manage_connections if job.kind in (BookingJob.Kind.OPENAI_TEST, BookingJob.Kind.GMAIL_TEST) else booking_role
+    if not job.actor_id or not permits(job.actor, job.group):
         raise ProviderError('authorization_changed')
 
 
@@ -32,13 +69,15 @@ def test_openai(job):
     rows = data.get('data')
     if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in rows):
         raise ProviderError('invalid_model_response')
-    return sorted({row['id'] for row in rows if row['id'] in settings.BOOKING_OPENAI_MODELS})
+    from .budgets import allowed_models
+    models = allowed_models(BookingSettings.objects.get(group=job.group))
+    return sorted({row['id'] for row in rows if row['id'] in models})
 
 
-def exchange_gmail_code(code, verifier):
+def exchange_gmail_code(connection, code, verifier):
     return http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body={
-        'client_id': settings.GMAIL_OAUTH_CLIENT_ID, 'client_secret': settings.GMAIL_OAUTH_CLIENT_SECRET,
-        'redirect_uri': settings.GMAIL_OAUTH_REDIRECT_URI, 'code': code, 'code_verifier': verifier,
+        **gmail_client_parameters(connection),
+        'redirect_uri': connection.oauth_redirect_uri, 'code': code, 'code_verifier': verifier,
         'grant_type': 'authorization_code'})
 
 
@@ -53,10 +92,7 @@ def test_gmail(job):
     if not connection or GMAIL_READ_SCOPE not in connection.granted_scopes:
         raise ProviderError('gmail_disconnected')
     try:
-        tokens = http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body={
-            'client_id': settings.GMAIL_OAUTH_CLIENT_ID, 'client_secret': settings.GMAIL_OAUTH_CLIENT_SECRET,
-            'refresh_token': unseal(job.group_id, 'gmail-refresh', connection.refresh_ciphertext),
-            'grant_type': 'refresh_token'})
+        tokens = http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body=gmail_refresh_parameters(connection))
         if not isinstance(tokens.get('access_token'), str):
             raise ProviderError('invalid_token_response')
         authorized(job)

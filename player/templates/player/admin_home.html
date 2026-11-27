@@ -5,9 +5,31 @@
 {% block content %}
 <h1 class="page-title settings-page-title">Settings</h1>
 
+{% if user.is_staff %}
+
 <section class="settings-section" id="site-settings">
   <div class="admin-header"><h2>Site Settings</h2></div>
   {% include "player/_site_settings_form.html" %}
+</section>
+
+{% if booking_connections %}
+<section class="settings-section feature-content" id="booking-connections">
+  {% with controls=booking_connections %}
+    {% include "booking/connection_controls.html" with key_form=controls.key_form policy_form=controls.policy_form credential=controls.credential fingerprint=controls.fingerprint gmail=controls.gmail gmail_form=controls.gmail_form gmail_configured=controls.gmail_configured gmail_send_enabled=controls.gmail_send_enabled jobs=controls.jobs openai_test_key=controls.openai_test_key active_openai_check=controls.active_openai_check gmail_test_key=controls.gmail_test_key pricing_form=controls.pricing_form public_providers=controls.public_providers %}
+  {% endwith %}
+</section>
+{% endif %}
+
+<section class="settings-section" id="calendar-oauth">
+  <h2>Google Calendar OAuth</h2>
+  {% url 'calendar_integrations:google_callback' as calendar_callback %}
+  <p>Register this HTTPS redirect URI in Google Cloud. This client is shared across bands.</p>
+  <p><code>https://{{ request.get_host }}{{ calendar_callback }}</code></p>
+  <form method="post" action="{% url 'admin_home' %}#calendar-oauth" class="wiz-form">
+    {% csrf_token %}<input type="hidden" name="action" value="calendar_oauth">
+    {% include "player/feature_form_fields.html" with form=calendar_oauth_form %}
+    <button class="btn btn-add" type="submit">Save Google Calendar OAuth settings</button>
+  </form>
 </section>
 
 <section class="settings-section" id="groups">
@@ -58,4 +80,5 @@
     {% endfor %}
   </div>
 </section>
+{% endif %}
 {% endblock %}

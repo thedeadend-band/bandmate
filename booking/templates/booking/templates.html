@@ -1,1 +1,25 @@
-{% extends "player/base.html" %}{% block title %}Email templates – Booking{% endblock %}{% block content %}{% include "booking/record_nav.html" %}<div class="wiz-content feature-content"><h1 class="page-title">Email templates · {{ active_group.name }}</h1><p>Each save creates a version. Existing drafts retain their original version.</p>{% if is_manager %}<a class="btn btn-add" href="{% url 'booking:template_new' %}">New template</a>{% endif %}<ul>{% for row in rows %}<li>{{ row.name }} · {{ row.get_category_display }} · version {{ row.revision }}{% if is_manager %} · <a href="{% url 'booking:template_edit' row.pk %}">Edit and review versions</a>{% endif %}</li>{% empty %}<li>No templates yet.</li>{% endfor %}</ul></div>{% endblock %}
+{% extends "player/base.html" %}
+{% block title %}Booking · Outreach{% endblock %}
+{% block content %}
+<div class="section-header">
+  <h1 class="page-title">Booking · Outreach</h1>
+  <a class="btn btn-add" href="{% url 'booking:template_new' %}">+ Email template</a>
+</div>
+<section class="booking-panel" id="epk">
+  <h2>EPK</h2>
+  {% if epk_url %}<p><a href="{{ epk_url }}" target="_blank" rel="noopener noreferrer">{{ epk_url }}</a></p>
+  {% else %}<p>No EPK link saved.</p>{% endif %}
+  {% if is_manager %}<a class="btn btn-secondary" href="{% url 'booking:epk_edit' %}">Edit EPK link</a>{% endif %}
+</section>
+<section class="booking-panel">
+  <h2>Email templates</h2>
+  <div class="feature-table-scroll">
+    <table class="feature-table">
+      <thead><tr><th>Template</th><th>Location type</th><th>Version</th></tr></thead>
+      <tbody>{% for row in rows %}
+        <tr><td><a href="{% url 'booking:template_edit' row.pk %}">{{ row.name }}</a></td><td>{{ row.get_category_display }}</td><td>{{ row.revision }}</td></tr>
+      {% empty %}<tr><td colspan="3">No email templates yet.</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

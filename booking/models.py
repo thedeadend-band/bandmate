@@ -14,6 +14,7 @@ class BookingSettings(models.Model):
     group = models.OneToOneField('player.Group', on_delete=models.CASCADE,
                                  related_name='booking_settings')
     enabled = models.BooleanField(default=False)
+    epk_url = models.URLField(max_length=1000, blank=True)
     search_center = models.CharField(max_length=200, blank=True)
     radius_miles = models.PositiveIntegerField(
         default=100, validators=[MinValueValidator(1), MaxValueValidator(10000)])
@@ -26,6 +27,7 @@ class BookingSettings(models.Model):
     target_years = models.CharField(max_length=100, default=default_target_years, blank=True)
     ai_enabled = models.BooleanField(default=False)
     ai_model = models.CharField(max_length=120, blank=True)
+    ai_model_pricing = models.JSONField(null=True, blank=True)
     monthly_budget_usd = models.DecimalField(max_digits=10, decimal_places=4, default=0,
                                              validators=[MinValueValidator(0)])
     daily_request_limit = models.PositiveIntegerField(default=0)
@@ -65,6 +67,9 @@ class BookingOpenAICredential(models.Model):
 
 class BookingGmailConnection(models.Model):
     group = models.OneToOneField('player.Group', on_delete=models.CASCADE)
+    oauth_client_id = models.CharField(max_length=512, blank=True)
+    oauth_secret_ciphertext = models.TextField(blank=True)
+    oauth_redirect_uri = models.URLField(max_length=1000, blank=True)
     # NULL releases the mailbox when disconnected; uniqueness also covers races.
     mailbox = models.EmailField(unique=True, null=True, blank=True)
     refresh_ciphertext = models.TextField(blank=True)
@@ -102,6 +107,12 @@ class BookingJob(models.Model):
         GEOCODE = 'geocode', 'Review location matches'
         AI_EXTRACT = 'ai_extract', 'AI evidence extraction'
         AI_DRAFT = 'ai_draft', 'Review AI draft arrangement'
+        AI_PEERS = 'ai_peers', 'Peer Search'
+        AI_GMAIL = 'ai_gmail', 'Gmail Search'
+        AI_LOCATIONS = 'ai_locations', 'Location Search'
+        AI_OPPORTUNITIES = 'ai_opportunities', 'Opportunity Search'
+        AI_CONTACTS = 'ai_contacts', 'Contact Search'
+        AI_URL = 'ai_url', 'URL Search'
         GMAIL_SEND = 'gmail_send', 'Approved Gmail send'
         GMAIL_RECONCILE = 'gmail_reconcile', 'Check uncertain send'
         GMAIL_REPLIES = 'gmail_replies', 'Read approved conversation replies'
@@ -120,7 +131,11 @@ class BookingJob(models.Model):
     finished_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['group', 'idempotency_key'], name='booking_job_idempotency')]
+        constraints = [
+            models.UniqueConstraint(fields=['group', 'idempotency_key'], name='booking_job_idempotency'),
+            models.UniqueConstraint(fields=['group'], condition=models.Q(
+                kind='openai_test', status__in=['pending', 'processing']), name='booking_active_openai_test'),
+        ]
         indexes = [models.Index(fields=['status', 'run_after'])]
 
 
@@ -202,13 +217,17 @@ class NamedRecord(BandRecord):
         return self.name
 
 
-class BookingOrganization(NamedRecord):
-    category = models.CharField(max_length=80, blank=True)
+class BookingLocation(NamedRecord):
+    class Type(models.TextChoices):
+        VENUE = 'venue', 'Venue'
+        EVENT = 'event', 'Event'
+        FESTIVAL = 'festival', 'Festival'
+        CONCERT_SERIES = 'concert_series', 'Concert Series'
+        OTHER = 'other', 'Other'
 
-
-class BookingVenue(NamedRecord):
-    organization = models.ForeignKey(BookingOrganization, null=True, blank=True, on_delete=models.PROTECT)
+    location_type = models.CharField(max_length=20, choices=Type.choices, default=Type.VENUE)
     address = models.CharField(max_length=400, blank=True)
+    state = models.CharField(max_length=100, blank=True)
     location_evidence = models.CharField(max_length=1000, blank=True)
     latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True,
         validators=[MinValueValidator(-90), MaxValueValidator(90)])
@@ -221,12 +240,15 @@ class BookingVenue(NamedRecord):
             raise ValidationError('Provide both latitude and longitude, or neither.')
 
 
-class BookingContact(NamedRecord):
-    organization = models.ForeignKey(BookingOrganization, null=True, blank=True, on_delete=models.PROTECT)
-    venue = models.ForeignKey(BookingVenue, null=True, blank=True, on_delete=models.PROTECT)
+class BookingContact(BandRecord):
+    name = models.CharField(max_length=200)
+    website = models.URLField(max_length=1000, blank=True)
+    tags = models.CharField(max_length=300, blank=True)
+    notes = models.TextField(blank=True, max_length=20000)
     email = models.EmailField(blank=True)
-    role = models.CharField(max_length=160, blank=True)
     phone = models.CharField(max_length=80, blank=True)
+    locations = models.ManyToManyField(BookingLocation, through='BookingContactLocation',
+        related_name='contacts', blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['group', 'email'], condition=~models.Q(email=''), name='booking_contact_email')]
@@ -235,14 +257,65 @@ class BookingContact(NamedRecord):
         self.email = self.email.strip().lower()
         super().clean()
 
-
-class BookingEventSeries(NamedRecord):
-    organization = models.ForeignKey(BookingOrganization, null=True, blank=True, on_delete=models.PROTECT)
-    venue = models.ForeignKey(BookingVenue, null=True, blank=True, on_delete=models.PROTECT)
-    season = models.CharField(max_length=120, blank=True)
+    def __str__(self):
+        return self.name
 
 
-class BookingOpportunity(NamedRecord):
+class BookingContactLocation(BandRecord):
+    contact = models.ForeignKey(BookingContact, on_delete=models.CASCADE)
+    location = models.ForeignKey(BookingLocation, on_delete=models.CASCADE)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['location'], name='booking_one_contact_per_location')]
+
+
+class Engagement(BandRecord):
+    name = models.CharField(max_length=200)
+    notes = models.TextField(blank=True, max_length=20000)
+    venue = models.ForeignKey(BookingLocation, null=True, blank=True, on_delete=models.PROTECT)
+    contact = models.ForeignKey(BookingContact, null=True, blank=True, on_delete=models.PROTECT)
+    event_year = models.PositiveIntegerField(validators=[MinValueValidator(1900), MaxValueValidator(2200)])
+    priority = models.PositiveSmallIntegerField(default=2, choices=[(1, 'Low'), (2, 'Normal'), (3, 'High')])
+    event_date = models.DateField(null=True, blank=True)
+    application_open_date = models.DateField(null=True, blank=True)
+    application_url = models.URLField(max_length=1000, blank=True)
+    verified_deadline = models.DateField(null=True, blank=True)
+    deadline_source = models.URLField(max_length=1000, blank=True)
+    deadline_excerpt = models.CharField(max_length=2000, blank=True)
+    last_verified_at = models.DateTimeField(null=True, blank=True)
+    prior_booking = models.BooleanField(default=False)
+    response_status = models.CharField(max_length=20, default='unknown', choices=[
+        ('unknown', 'Unknown'), ('responded', 'Previously responded'), ('no_reply', 'No reply recorded'), ('declined', 'Previously declined')])
+    history_evidence = models.CharField(max_length=2000, blank=True)
+    expected_fee = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(0)])
+    fee_evidence = models.CharField(max_length=1000, blank=True)
+
+    def clean(self):
+        super().clean()
+        if self._state.adding and (not self.venue_id or not self.contact_id or not self.event_date):
+            raise ValidationError('Choose a location, its booking contact, and an event date.')
+        if self.venue_id and self.contact_id and not BookingContactLocation.objects.filter(
+                group_id=self.group_id, location_id=self.venue_id, contact_id=self.contact_id).exists():
+            raise ValidationError('Use the booking contact assigned to the location.')
+        if (self.prior_booking or self.response_status != 'unknown') and not self.history_evidence.strip():
+            raise ValidationError('Booking history and responsiveness need an evidence note.')
+        if self.expected_fee is not None and not self.fee_evidence.strip():
+            raise ValidationError('An expected fee needs a source or explanatory note.')
+        if self.event_date and self.event_date.year != self.event_year:
+            raise ValidationError({'event_date': 'The event date must belong to the selected event year.'})
+        if (self.verified_deadline or self.application_open_date) and (not self.deadline_source or not self.deadline_excerpt.strip()):
+            raise ValidationError('Published application dates need their source and an excerpt identifying this event cycle.')
+        if self.application_open_date and self.verified_deadline and self.application_open_date > self.verified_deadline:
+            raise ValidationError('Applications cannot open after the deadline.')
+
+    def __str__(self):
+        return self.name
+
+    class Meta:
+        abstract = True
+
+
+class BookingOpportunity(Engagement):
     class Stage(models.TextChoices):
         DISCOVERED = 'discovered', 'Discovered'
         REVIEW = 'needs_review', 'Needs review'
@@ -260,55 +333,27 @@ class BookingOpportunity(NamedRecord):
         NOT_SELECTED = 'not_selected', 'Not selected'
         CLOSED = 'closed', 'Closed'
 
-    organization = models.ForeignKey(BookingOrganization, null=True, blank=True, on_delete=models.PROTECT)
-    venue = models.ForeignKey(BookingVenue, null=True, blank=True, on_delete=models.PROTECT)
-    contact = models.ForeignKey(BookingContact, null=True, blank=True, on_delete=models.PROTECT)
-    series = models.ForeignKey(BookingEventSeries, null=True, blank=True, on_delete=models.PROTECT)
-    event_year = models.PositiveIntegerField(validators=[MinValueValidator(1900), MaxValueValidator(2200)])
-    category = models.CharField(max_length=80, blank=True)
     stage = models.CharField(max_length=30, choices=Stage.choices, default=Stage.REVIEW)
-    priority = models.PositiveSmallIntegerField(default=2, choices=[(1, 'Low'), (2, 'Normal'), (3, 'High')])
-    event_date = models.DateField(null=True, blank=True)
-    application_open_date = models.DateField(null=True, blank=True)
-    verified_deadline = models.DateField(null=True, blank=True)
-    deadline_source = models.URLField(max_length=1000, blank=True)
-    deadline_excerpt = models.CharField(max_length=2000, blank=True)
-    predicted_window_start = models.DateField(null=True, blank=True)
-    predicted_window_end = models.DateField(null=True, blank=True)
-    prediction_reason = models.CharField(max_length=1000, blank=True)
-    last_verified_at = models.DateTimeField(null=True, blank=True)
-    assigned_to = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL)
-    genres = models.CharField(max_length=300, blank=True)
-    prior_booking = models.BooleanField(default=False)
-    response_status = models.CharField(max_length=20, default='unknown', choices=[
-        ('unknown', 'Unknown'), ('responded', 'Previously responded'), ('no_reply', 'No reply recorded'), ('declined', 'Previously declined')])
-    history_evidence = models.CharField(max_length=2000, blank=True)
-    expected_fee = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(0)])
-    fee_evidence = models.CharField(max_length=1000, blank=True)
-
-    def clean(self):
-        super().clean()
-        if (self.prior_booking or self.response_status != 'unknown') and not self.history_evidence.strip():
-            raise ValidationError('Booking history and responsiveness need an evidence note.')
-        if self.expected_fee is not None and not self.fee_evidence.strip():
-            raise ValidationError('An expected fee needs a source or explanatory note.')
-        if self.event_date and self.event_date.year != self.event_year:
-            raise ValidationError({'event_date': 'The event date must belong to the selected event year.'})
-        if (self.verified_deadline or self.application_open_date) and (not self.deadline_source or not self.deadline_excerpt.strip()):
-            raise ValidationError('Published application dates need their source and an excerpt identifying this event cycle.')
-        if self.application_open_date and self.verified_deadline and self.application_open_date > self.verified_deadline:
-            raise ValidationError('Applications cannot open after the deadline.')
-        if bool(self.predicted_window_start) != bool(self.predicted_window_end):
-            raise ValidationError('Provide both predicted window dates.')
-        if self.predicted_window_start and (self.predicted_window_end < self.predicted_window_start or not self.prediction_reason.strip()):
-            raise ValidationError('A predicted window needs ordered dates and an explanation.')
-        if self.assigned_to_id and not self.group.memberships.filter(user_id=self.assigned_to_id, user__is_active=True).exists():
-            raise ValidationError({'assigned_to': 'Choose an active member of this band.'})
 
     class Meta:
         indexes = [models.Index(fields=['group', 'event_year', 'stage'])]
-        constraints = [models.UniqueConstraint(fields=['group', 'series', 'event_year'],
-            condition=models.Q(series__isnull=False, is_archived=False), name='booking_series_year')]
+
+
+class BookingGig(Engagement):
+    opportunity = models.OneToOneField(BookingOpportunity, null=True, blank=True,
+        on_delete=models.PROTECT, related_name='gig')
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    @property
+    def setlist_name(self):
+        if not self.event_date:
+            return self.venue.name if self.venue_id else self.name
+        day = self.event_date
+        return f'{self.venue.name if self.venue_id else self.name} - {day.month}/{day.day}/{day.year % 100:02d}'
+
+    def get_absolute_url(self):
+        from django.urls import reverse
+        return reverse('gig_detail', args=[self.pk])
 
 
 class BookingIdentityAlias(models.Model):
@@ -393,6 +438,7 @@ class BookingConversationReference(models.Model):
     sent_at = models.DateTimeField(null=True, blank=True)
     expires_at = models.DateTimeField()
     purged = models.BooleanField(default=False)
+    ai_analyzed = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -427,6 +473,45 @@ class BookingResearchSchedule(models.Model):
     interval_days = models.PositiveIntegerField(default=7)
 
 
+class BookingAISchedule(models.Model):
+    group = models.OneToOneField('player.Group', on_delete=models.CASCADE)
+    actor = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
+    enabled = models.BooleanField(default=False)
+    interval_days = models.PositiveIntegerField(default=7)
+    next_due = models.DateTimeField(default=timezone.now)
+    budget_usd = models.DecimalField(max_digits=8, decimal_places=2, default=1)
+    last_error = models.CharField(max_length=80, blank=True)
+
+
+class BookingAICycle(models.Model):
+    schedule = models.ForeignKey(BookingAISchedule, on_delete=models.CASCADE)
+    budget_usd = models.DecimalField(max_digits=8, decimal_places=2)
+    target = models.PositiveSmallIntegerField()
+    step = models.PositiveSmallIntegerField(default=0)
+    current_run = models.ForeignKey(BookingResearchRun, null=True, on_delete=models.PROTECT)
+    status = models.CharField(max_length=20, default='running')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['schedule'], condition=models.Q(status='running'),
+            name='booking_one_active_ai_cycle')]
+
+
+class BookingProviderCredential(models.Model):
+    class Provider(models.TextChoices):
+        OPENCAGE = 'opencage', 'OpenCage'
+        BRAVE = 'brave', 'Brave Search'
+
+    group = models.ForeignKey('player.Group', on_delete=models.CASCADE)
+    provider = models.CharField(max_length=20, choices=Provider.choices)
+    key_ciphertext = models.TextField(blank=True)
+    daily_limit = models.PositiveIntegerField(default=0)
+    generation = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['group', 'provider'], name='booking_group_provider')]
+
+
 class BookingProviderGate(models.Model):
     provider = models.CharField(max_length=20, unique=True)
     last_started_at = models.DateTimeField(null=True)
@@ -449,7 +534,7 @@ class BookingArtistReference(NamedRecord):
 
 class BookingArtistGig(NamedRecord):
     artist = models.ForeignKey(BookingArtistReference, on_delete=models.PROTECT)
-    venue = models.ForeignKey(BookingVenue, null=True, blank=True, on_delete=models.PROTECT)
+    venue = models.ForeignKey(BookingLocation, null=True, blank=True, on_delete=models.PROTECT)
     event_date = models.DateField()
     source_excerpt = models.CharField(max_length=2000)
 
@@ -464,8 +549,7 @@ class BookingArtistGig(NamedRecord):
 
 class BookingEmailTemplate(BandRecord):
     name = models.CharField(max_length=200)
-    category = models.CharField(max_length=30, choices=[('venue', 'Venue'), ('festival', 'Festival'),
-        ('civic', 'Civic concert'), ('follow_up', 'Follow-up')], default='venue')
+    category = models.CharField('Location type', max_length=30, choices=BookingLocation.Type.choices, default=BookingLocation.Type.VENUE)
 
     def __str__(self):
         return self.name
@@ -552,7 +636,8 @@ class BookingReply(models.Model):
 
 class BookingCalendarPublication(models.Model):
     group = models.ForeignKey('player.Group', on_delete=models.CASCADE)
-    opportunity = models.ForeignKey(BookingOpportunity, on_delete=models.PROTECT)
+    opportunity = models.ForeignKey(BookingOpportunity, on_delete=models.PROTECT, null=True)
+    gig = models.ForeignKey(BookingGig, on_delete=models.PROTECT, null=True, related_name='publications')
     target = models.CharField(max_length=60)
     local_calendar = models.ForeignKey('calendar_integrations.BandmateLocalCalendar', null=True, on_delete=models.PROTECT)
     google_calendar = models.ForeignKey('calendar_integrations.ConnectedCalendar', null=True, on_delete=models.PROTECT)
@@ -563,7 +648,10 @@ class BookingCalendarPublication(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['group', 'opportunity', 'target'], name='booking_calendar_publication')]
+        constraints = [
+            models.UniqueConstraint(fields=['group', 'opportunity', 'target'], name='booking_calendar_publication'),
+            models.UniqueConstraint(fields=['gig', 'target'], name='booking_gig_calendar'),
+        ]
 
 
 class BookingResource(BandRecord):

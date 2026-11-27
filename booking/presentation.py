@@ -28,28 +28,28 @@ def milestones(user, group, start, end):
         if exists:
             published.add(link.opportunity_id)
 
-    def add(opportunity, key, title, day, until=None, predicted=False, url=None):
-        if not day or day > end.date() or (until or day) < start.date():
+    def add(opportunity, key, title, day, url=None):
+        if not day or day > end.date() or day < start.date():
             return
         events.append({'id': f'booking:{key}:{opportunity.pk}', 'source_id': source_id,
-            'source_name': 'Booking milestones', 'color': '#e5a84b' if predicted else '#9c7be8',
+            'source_name': 'Booking milestones', 'color': '#9c7be8',
             'title': title + ' · ' + opportunity.name, 'all_day': True,
-            'start': day.isoformat(), 'end': ((until or day) + timedelta(days=1)).isoformat(),
-            'location': opportunity.city, 'description': 'Prediction, not an official date.' if predicted else '',
+            'start': day.isoformat(), 'end': (day + timedelta(days=1)).isoformat(),
+            'location': opportunity.venue.city if opportunity.venue_id else '', 'description': '',
             'url': url or reverse('booking:record_detail', args=['opportunities', opportunity.pk])})
 
-    for opportunity in BookingOpportunity.objects.filter(group=group, is_archived=False).select_related('organization', 'venue', 'contact', 'series'):
+    for opportunity in BookingOpportunity.objects.filter(group=group, is_archived=False).select_related('venue', 'contact', 'gig'):
         if index.blocked(opportunity):
             continue
         add(opportunity, 'deadline', 'Verified deadline', opportunity.verified_deadline)
         add(opportunity, 'open', 'Applications open', opportunity.application_open_date)
-        if opportunity.pk not in published:
+        if opportunity.pk not in published and not hasattr(opportunity, 'gig'):
             add(opportunity, 'event', 'Event', opportunity.event_date)
-        add(opportunity, 'predicted', 'Predicted window', opportunity.predicted_window_start, opportunity.predicted_window_end, True)
         for reminder in BookingFollowUp.objects.filter(group=group, opportunity=opportunity, completed=False):
             add(opportunity, 'reminder-' + str(reminder.pk), 'Follow-up reminder', reminder.due_date)
     for rehearsal in BookingRehearsal.objects.filter(group=group, status='planned', is_archived=False,
             opportunity__group=group, opportunity__stage='confirmed', opportunity__is_archived=False,
+            opportunity__gig__cancelled_at__isnull=True,
             date__gte=start.date(), date__lte=end.date()).select_related('opportunity'):
         if not index.blocked(rehearsal.opportunity):
             add(rehearsal.opportunity, 'rehearsal-' + str(rehearsal.pk), 'Rehearsal', rehearsal.date,

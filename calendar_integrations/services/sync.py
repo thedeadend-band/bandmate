@@ -65,14 +65,7 @@ def cache_event(calendar, data):
 def sync_account(account, client=None):
     client = client or GoogleCalendarClient(account)
     entries = client.list_calendars()
-    safe = []
-    for entry in entries:
-        if not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or any(
-                not isinstance(entry.get(key, ''), str) for key in ['summary', 'timeZone', 'accessRole']):
-            raise ProviderError('invalid_calendar_list')
-        if not entry.get('deleted'):
-            safe.append({key: entry.get(key, '') for key in ['id', 'summary', 'timeZone', 'accessRole']})
-    CalendarGoogleAccount.objects.filter(pk=account.pk, is_connected=True, generation=account.generation).update(calendar_list=safe, last_error_code='')
+    CalendarGoogleAccount.objects.filter(pk=account.pk, is_connected=True, generation=account.generation).update(calendar_list=entries, last_error_code='')
     return client
 
 

@@ -1,6 +1,6 @@
 # Per-band OpenAI setup
 
-A Booking manager uses Booking → Connections to paste a key once. The saved key is
+A band admin opens **Settings → OpenAI** and pastes the key. The saved key is
 encrypted; subsequent pages show only a short hash fingerprint. Replacement bumps
 its generation and invalidates queued checks and prior model-test results. Removing
 the key also disables AI. BandMate never substitutes another band's or an environment
@@ -10,8 +10,9 @@ Use a dedicated OpenAI project/key for each band; configure provider-side alerts
 and review usage in the [OpenAI project dashboard](https://platform.openai.com/settings/organization/projects).
 The application's estimates do not include other applications or project keys.
 
-The operator sets `BOOKING_OPENAI_MODELS` to a comma-separated allowlist verified
-against current provider availability; the default is empty. The band selects a
+The band admin enters verified model IDs and prices under **OpenAI model allowlist
+and pricing**. A blank list inherits the environment values configured by the
+operator. The band selects a
 model, monthly estimated USD cap, daily UTC request cap and maximum output tokens.
 AI defaults OFF, and zero caps stop inference. Do not assume a fixed model name
 or static provider pricing remains valid.
@@ -28,8 +29,8 @@ secrets. Usage shows 24-hour, 7-day, 30-day and UTC-month totals. Costs are labe
 estimated. Phase 3 implements separately approved, per-candidate evidence extraction.
 Provider tests are mocked; no paid inference was performed during development.
 
-Configure `BOOKING_AI_PRICING` with reviewed positive input/output USD-per-million
-rates and a pricing version for each supported model. The model must support
+Supply reviewed positive input/output USD-per-million rates and a pricing version
+for each supported model. The model must support
 Responses structured outputs and input-token counting. Missing pricing fails closed.
 See [provider configuration and consent](DISCOVERY_PROVIDERS.md).
 

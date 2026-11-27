@@ -1,5 +1,43 @@
 from django import forms
-from .models import BandmateLocalCalendar
+from django.urls import reverse
+from urllib.parse import urlsplit
+from .models import BandmateLocalCalendar, CalendarGoogleAccount
+from .services.google import oauth_client
+
+
+class CalendarOAuthClientForm(forms.Form):
+    client_id = forms.CharField(label='Google Calendar OAuth client ID', max_length=512,
+        widget=forms.TextInput(attrs={'class': 'form-input'}))
+    client_secret = forms.CharField(label='Google Calendar OAuth client secret', max_length=512, required=False,
+        widget=forms.PasswordInput(attrs={'class': 'form-input', 'autocomplete': 'new-password'}),
+        help_text='Leave blank to keep the secret for the current client ID.')
+    redirect_uri = forms.URLField(label='Google Calendar OAuth redirect URI', max_length=1000,
+        widget=forms.URLInput(attrs={'class': 'form-input'}),
+        help_text='Enter the exact HTTPS Calendar callback registered with Google Cloud.')
+
+    def __init__(self, *args, site, **kwargs):
+        super().__init__(*args, auto_id='id_calendar_%s', **kwargs)
+        self.client = oauth_client(site)
+        self.initial.update(client_id=self.client.client_id, redirect_uri=self.client.redirect_uri)
+
+    def clean_redirect_uri(self):
+        uri = self.cleaned_data['redirect_uri']
+        parsed = urlsplit(uri)
+        if (parsed.scheme != 'https' or parsed.path != reverse('calendar_integrations:google_callback')
+                or parsed.username or parsed.password or parsed.query or parsed.fragment):
+            raise forms.ValidationError('Enter the HTTPS Calendar callback URL shown below.')
+        return uri
+
+    def clean(self):
+        data = super().clean()
+        if data.get('client_id') and data['client_id'] != self.client.client_id:
+            if CalendarGoogleAccount.objects.filter(is_connected=True).exists():
+                self.add_error('client_id', 'Disconnect existing Google Calendar accounts before changing the client ID.')
+            if not data.get('client_secret'):
+                self.add_error('client_secret', 'Enter the secret for the new client ID.')
+        elif not (data.get('client_secret') or self.client.secret):
+            self.add_error('client_secret', 'Enter the client secret.')
+        return data
 
 
 class LocalCalendarForm(forms.ModelForm):
