@@ -4,7 +4,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError
 from django.db.models import Sum
-from django.http import Http404, HttpResponse, HttpResponseBadRequest
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
@@ -14,7 +14,7 @@ from player.group_permissions import audit
 from .models import (BookingMembershipRole, BookingResearchRun, BookingAISchedule, BookingAICycle, BookingCandidate,
     BookingOpportunity, BookingContact, BookingConversationReference, BookingJob, BookingAIUsage)
 from .permissions import require_booking, can_manage_connections
-from .research_forms import GmailImportForm, DiscoveryForm, SearchForm, GeocodeForm, URLSearchForm, ResultTargetForm, AutomationForm
+from .research_forms import GmailImportForm, DiscoveryForm, GeocodeForm, URLSearchForm, ResultTargetForm, AutomationForm
 from .record_forms import OpportunityForm
 from .services.records import EDIT_ROLES, lock_band, SuppressionIndex, save_record, remember_aliases
 from .services.research_jobs import new_preview, confirm_preview
@@ -40,12 +40,12 @@ def research(request):
             c.source_ref if c.source_type == 'ai_search' else ''))]
     from django.core.paginator import Paginator
     page = Paginator(candidates, 30).get_page(request.GET.get('page'))
-    review_sections = [(label, [candidate for candidate in page if candidate.proposed.get('kind', '') == kind])
+    review_sections = [(label, [candidate for candidate in page if candidate.proposed.get('kind', '') == kind],
+        bool(kind) and role in EDIT_ROLES)
         for kind, label in [('peer', 'Peers'), ('location', 'Locations'), ('contact', 'Contacts'),
                             ('opportunity', 'Opportunities'), ('', 'Other sources')]]
     return render(request, 'booking/research.html', {'nav_active': 'booking',
-        'page': page, 'review_sections': review_sections,
-        'is_manager': role == BookingMembershipRole.Role.MANAGER})
+        'page': page, 'review_sections': review_sections, 'ai_research_kinds': AI_RESEARCH_KINDS})
 
 
 @login_required
@@ -143,15 +143,8 @@ def preview(request, kind):
             }.get(exc.code, exc.code)
             return render(request, 'booking/ai_search_error.html', {'nav_active': 'booking', 'message': message}, status=400)
         return redirect('booking:research_run', run_id=run.pk)
-    if kind not in ('gmail_import', 'web_discovery', 'web_search', 'geocode'):
+    if kind not in ('gmail_import', 'web_discovery', 'geocode'):
         raise Http404
-    if kind == 'web_search':
-        try:
-            configured('brave', request.active_group)
-        except ProviderError:
-            return render(request, 'booking/research_form.html', {
-                'nav_active': 'booking', 'kind': kind, 'search_unavailable': True,
-            })
     if kind == 'geocode':
         try:
             configured('opencage', request.active_group)
@@ -160,12 +153,10 @@ def preview(request, kind):
                 'nav_active': 'booking', 'kind': kind, 'geocode_unavailable': True,
             })
     form_class = {'gmail_import': GmailImportForm, 'web_discovery': DiscoveryForm,
-        'web_search': SearchForm, 'geocode': GeocodeForm}[kind]
+        'geocode': GeocodeForm}[kind]
     from .models import BookingSettings
     config = BookingSettings.objects.get(group=request.active_group)
     initial = {'end_date': timezone.now().date()} if kind == 'gmail_import' else {}
-    if kind == 'web_search':
-        initial['query'] = ' '.join(filter(None, [config.search_center, config.genres, config.target_years, 'live music applications']))[:500]
     if kind == 'geocode':
         initial['query'] = config.search_center
     form = form_class(request.POST if request.method == 'POST' else None,
@@ -176,8 +167,6 @@ def preview(request, kind):
                 scope = form.scope()
             elif kind == 'web_discovery':
                 scope = {'url': form.cleaned_data['url'], 'ai_processing': False}
-            elif kind == 'web_search':
-                scope = dict(form.cleaned_data, ai_processing=False)
             else:
                 venue = form.cleaned_data.get('venue')
                 if venue and SuppressionIndex(request.active_group).blocked(venue, sending=True):
@@ -317,6 +306,7 @@ def review(request, candidate_id):
 def review_ai_candidate(request, candidate):
     error = ''
     if request.method == 'POST':
+        quick_review = request.headers.get('Accept') == 'application/json'
         action = request.POST.get('action')
         if action not in ('accept', 'reject'):
             return HttpResponseBadRequest('Choose confirm or reject.')
@@ -326,7 +316,10 @@ def review_ai_candidate(request, candidate):
                 require_booking(request.user, request.active_group, EDIT_ROLES)
                 candidate.refresh_from_db()
                 if candidate.status != 'pending':
-                    return HttpResponseBadRequest('This candidate has already been reviewed or removed.')
+                    message = 'This candidate has already been reviewed or removed.'
+                    if quick_review:
+                        return JsonResponse({'error': message}, status=409)
+                    return HttpResponseBadRequest(message)
                 if action == 'accept':
                     candidate.opportunity = promote(candidate, request.user,
                         contact_id=request.POST.get('contact_id', ''), contact_name=request.POST.get('contact_name', '').strip(),
@@ -334,6 +327,8 @@ def review_ai_candidate(request, candidate):
                 candidate.status = 'accepted' if action == 'accept' else 'rejected'
                 candidate.save(update_fields=['opportunity', 'status'])
                 audit(request.active_group, request.user, 'booking.candidate.' + candidate.status, candidate.pk)
+            if quick_review:
+                return JsonResponse({'status': candidate.status})
             return redirect('booking:research')
         except ValidationError as exc:
             error = ' '.join(exc.messages)
@@ -341,6 +336,8 @@ def review_ai_candidate(request, candidate):
         except IntegrityError:
             error = 'The proposal conflicts with an existing record.'
             candidate.refresh_from_db()
+        if quick_review:
+            return JsonResponse({'error': error}, status=422)
     return render(request, 'booking/ai_candidate.html', {'nav_active': 'booking', 'candidate': candidate,
         'proposal': candidate.proposed, 'error': error, 'suggested_contacts': suggested_contacts(candidate.proposed),
         'contacts': BookingContact.objects.filter(group=request.active_group, is_archived=False).order_by('name')

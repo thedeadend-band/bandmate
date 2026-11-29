@@ -1,5 +1,5 @@
 {% extends "player/base.html" %}
-{% block title %}Admin – Settings{% endblock %}
+{% block title %}Site-wide Settings – BandMate{% endblock %}
 
 {% block content %}
 <a href="{% url 'admin_home' %}" class="back-link">
@@ -10,8 +10,26 @@
 </a>
 
 <div class="admin-header">
-  <h1 class="page-title">Site Settings</h1>
+  <h1 class="page-title">Site-wide Settings</h1>
 </div>
 
-{% include "player/_site_settings_form.html" %}
+<section class="settings-section" id="groups">
+  <div class="admin-header">
+    <h2 class="settings-subtitle">Groups</h2>
+    <a href="{% url 'admin_group_add' %}" class="btn btn-add">+ Group</a>
+  </div>
+  <div class="admin-list">
+    {% for group in groups %}
+    <div class="admin-row">
+      <div class="admin-row-info">
+        <span class="admin-row-name">{{ group.name }}</span>
+        <span class="queue-time">{{ group.member_count }} member{{ group.member_count|pluralize }}</span>
+      </div>
+      <a href="{% url 'admin_group_edit' group.pk %}" class="btn btn-secondary">Edit</a>
+    </div>
+    {% empty %}
+    <div class="empty-state"><p>No groups configured.</p></div>
+    {% endfor %}
+  </div>
+</section>
 {% endblock %}

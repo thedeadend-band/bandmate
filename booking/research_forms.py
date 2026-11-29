@@ -99,18 +99,6 @@ class ResultTargetForm(forms.Form):
     target = forms.IntegerField(min_value=1, max_value=MAX_TARGET_RESULTS, required=False)
 
 
-class SearchForm(forms.Form):
-    query = forms.CharField(max_length=500, help_text='Public places, event categories or artists only. Do not include private correspondence.')
-    category = forms.ChoiceField(choices=[('opportunities', 'Venues and opportunities'), ('artists', 'Public artist gig pages')])
-    limit = forms.IntegerField(min_value=1, max_value=10, initial=5)
-
-    def clean_query(self):
-        value = ' '.join(self.cleaned_data['query'].split())
-        if len(value.split()) > 60:
-            raise forms.ValidationError('Use at most 60 words.')
-        return value
-
-
 class GeocodeForm(forms.Form):
     query = forms.CharField(max_length=400, label='Public address or place')
     venue = forms.ModelChoiceField(queryset=None, required=False, label='Existing location',

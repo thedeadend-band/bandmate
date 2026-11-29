@@ -17,7 +17,7 @@ and [Phase 5 acceptance](booking/PHASE_5_ACCEPTANCE.md). New routes include
 Google Calendar is the primary external source. Legacy feed sync has been retired.
 Google sync and Booking research/checks use separate workers/locks from audio.
 The scheduler now enqueues opt-in public-URL revisits and purges expired email.
-Optional Brave Search/OpenCage adapters, reviewed public artist gigs, explained
+An optional OpenCage adapter, reviewed public artist gigs, explained
 genre/history ranking and separately consented budgeted AI extraction are implemented.
 See [provider configuration](booking/DISCOVERY_PROVIDERS.md); adapters default off.
 Phase 4 adds versioned templates, conservative AI draft arrangement, separate Gmail

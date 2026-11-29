@@ -2,6 +2,7 @@ import hashlib
 import base64
 import json
 import re
+import secrets
 import shutil
 import subprocess
 import zipfile
@@ -11,6 +12,7 @@ from urllib.parse import quote, urlencode, urlparse
 
 import numpy as np
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from datetime import date, timedelta
 from urllib import request as urlrequest
 from urllib import error as urlerror
@@ -22,7 +24,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.contrib.auth.models import User
 from django.db.models import Count, F
 from django.db import transaction
-from django.http import FileResponse, Http404, HttpResponse, JsonResponse
+from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
@@ -30,9 +32,9 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 from django_ratelimit.decorators import ratelimit
 
 from .models import (
-    Group, GroupMembership, GroupSong,
+    BandIntegrationSettings, Group, GroupMembership, GroupSong,
     Setlist, SetlistEntry, SongCelebrationDismissal, SongReadiness,
-    PitchShiftJob, PlaybackPreference, SiteSettings, SpotifyConnection,
+    PitchShiftJob, PlaybackPreference, SpotifyConnection,
     UserProfile,
 )
 from .user_display import user_display_name
@@ -330,11 +332,9 @@ SPOTIFY_SCOPES = (
 SPOTIFY_BREAK_TRACK_URI = 'spotify:track:5kiJ9x6eX37H5J9lyyXkua'
 
 
-def _spotify_config():
-    site = SiteSettings.load()
-    client_id = (site.spotify_client_id or '').strip()
-    client_secret = (site.spotify_client_secret or '').strip()
-    return client_id, client_secret
+def _spotify_config(group_id):
+    integration = BandIntegrationSettings.for_group(group_id)
+    return integration.spotify_client_id.strip(), integration.spotify_client_secret.strip()
 
 
 def _spotify_redirect_uri(request):
@@ -360,7 +360,7 @@ def _spotify_call(method, url, access_token, payload=None):
 
 
 def _spotify_refresh(connection):
-    client_id, client_secret = _spotify_config()
+    client_id, client_secret = _spotify_config(connection.group_id)
     if not client_id or not client_secret:
         raise RuntimeError('Spotify client ID/secret are not configured in admin settings.')
     if not connection.refresh_token:
@@ -394,7 +394,7 @@ def _spotify_refresh(connection):
 
 
 def _spotify_access_token(request):
-    conn = getattr(request.user, 'spotify_connection', None)
+    conn = SpotifyConnection.objects.filter(user=request.user, group=request.active_group).first()
     if not conn:
         raise RuntimeError('Spotify is not connected for this user.')
     if conn.token_expired():
@@ -1179,11 +1179,38 @@ def track_waveform(request, song_name: str, track_filename: str):
 # Admin console – user management
 # ---------------------------------------------------------------------------
 
-def _save_site_settings(request, site):
-    site.song_api_key = request.POST.get('song_api_key', '').strip()
-    site.spotify_client_id = request.POST.get('spotify_client_id', '').strip()
-    site.spotify_client_secret = request.POST.get('spotify_client_secret', '').strip()
-    site.save(update_fields=['song_api_key', 'spotify_client_id', 'spotify_client_secret'])
+@transaction.atomic
+def _save_band_integrations(request, action):
+    group = request.active_group
+    if request.POST.get('integration_group_id') != str(group.pk):
+        return 'The active band changed. Reload Settings before saving.'
+    fields = ('song_api_key',) if action == 'song_lookup' else ('spotify_client_id', 'spotify_client_secret')
+    posted = {field: request.POST.get(field, '').strip() for field in fields}
+    if any(len(value) > 255 for value in posted.values()):
+        return 'Enter credentials no longer than 255 characters.'
+
+    Group.objects.filter(pk=group.pk).update(name=F('name'))
+    config = BandIntegrationSettings.for_group(group.pk)
+    if action == 'song_lookup':
+        if request.POST.get('remove_song_key'):
+            config.song_api_key = ''
+        elif posted['song_api_key']:
+            config.song_api_key = posted['song_api_key']
+    else:
+        client_id = posted['spotify_client_id']
+        changed_client = client_id != config.spotify_client_id
+        remove = request.POST.get('remove_spotify_client') == 'on'
+        if remove:
+            config.spotify_client_id = config.spotify_client_secret = ''
+        else:
+            if not client_id or not (posted['spotify_client_secret'] or (not changed_client and config.spotify_client_secret)):
+                return 'Enter the Spotify client ID and its secret, or remove the saved client.'
+            config.spotify_client_id = client_id
+            config.spotify_client_secret = posted['spotify_client_secret'] or config.spotify_client_secret
+        if remove or changed_client:
+            SpotifyConnection.objects.filter(group=group).delete()
+    config.save()
+    return ''
 
 
 @_staff_required
@@ -1192,24 +1219,28 @@ def _save_site_settings(request, site):
 def admin_home(request):
     from booking.permissions import can_manage_connections
     from calendar_integrations.forms import CalendarOAuthClientForm
-    site = SiteSettings.load()
+    integration_error = None
     calendar_form = None
     success = None
     if request.method == 'POST':
-        if request.POST.get('action') == 'calendar_oauth':
-            calendar_form = save_calendar_oauth(request, site)
+        action = request.POST.get('action', '')
+        if action == 'calendar_oauth':
+            calendar_form = save_calendar_oauth(request)
             if calendar_form is None:
                 return redirect(reverse('admin_home') + '#calendar-oauth')
+        elif action in ('song_lookup', 'spotify'):
+            integration_error = _save_band_integrations(request, action)
+            if not integration_error:
+                success = 'Settings saved.'
         else:
-            _save_site_settings(request, site)
-            success = 'Settings saved.'
+            return HttpResponseBadRequest('Choose a settings section.')
     from booking.connection_views import connection_context
     connections = connection_context(request.active_group) if can_manage_connections(request.user, request.active_group) else {}
     return render(request, 'player/admin_home.html', {
         'booking_connections': connections,
-        'calendar_oauth_form': calendar_form if calendar_form is not None else CalendarOAuthClientForm(site=site),
-        'site': site,
-        'groups': Group.objects.prefetch_related('memberships__user'),
+        'calendar_oauth_form': calendar_form if calendar_form is not None else CalendarOAuthClientForm(group=request.active_group),
+        'integrations': BandIntegrationSettings.for_group(request.active_group.pk),
+        'integration_error': integration_error,
         'users': User.objects.order_by('username'),
         'success': success,
         'nav_active': 'settings',
@@ -1218,33 +1249,35 @@ def admin_home(request):
 
 @sensitive_variables()
 @transaction.atomic
-def save_calendar_oauth(request, site):
+def save_calendar_oauth(request):
     from bandmate.credential_vault import seal, VaultUnavailable
     from calendar_integrations.forms import CalendarOAuthClientForm
     from calendar_integrations.models import GoogleOAuthState
-    SiteSettings.objects.filter(pk=site.pk).update(calendar_oauth_client_id=F('calendar_oauth_client_id'))
-    site.refresh_from_db()
-    form = CalendarOAuthClientForm(request.POST, site=site)
+    from calendar_integrations.services.google import lock_calendar_oauth
+    from .group_permissions import audit
+
+    group = request.active_group
+    lock_calendar_oauth(group.pk)
+    form = CalendarOAuthClientForm(request.POST, group=group)
     if not form.is_valid():
         return form
+    client = form.client
     data = form.cleaned_data
+    if not (data['client_secret'] or data['client_id'] != client.client_id
+            or data['redirect_uri'] != client.redirect_uri):
+        return None
     try:
-        secret = site.calendar_oauth_secret_ciphertext
-        if data['client_secret'] or not secret:
-            secret = seal(None, 'calendar-oauth-client', data['client_secret'] or form.client.token_parameters()['client_secret'])
+        if data['client_secret']:
+            client.secret_ciphertext = seal(group.pk, 'calendar-oauth-client', data['client_secret'])
     except VaultUnavailable:
         form.add_error(None, 'Configure the credential vault before saving the OAuth client.')
         return form
-    site.calendar_oauth_client_id = data['client_id']
-    site.calendar_oauth_redirect_uri = data['redirect_uri']
-    site.calendar_oauth_secret_ciphertext = secret
-    site.save(update_fields=['calendar_oauth_client_id', 'calendar_oauth_redirect_uri', 'calendar_oauth_secret_ciphertext'])
-    if (data['client_secret'] or data['client_id'] != form.client.client_id
-            or data['redirect_uri'] != form.client.redirect_uri):
-        GoogleOAuthState.objects.exclude(verifier_ciphertext='').update(consumed=True, verifier_ciphertext='')
-    from .group_permissions import audit
-    if request.active_group:
-        audit(request.active_group, request.user, 'calendar.oauth.client_updated')
+    client.client_id = data['client_id']
+    client.redirect_uri = data['redirect_uri']
+    client.save()
+    GoogleOAuthState.objects.filter(group=group).exclude(verifier_ciphertext='').update(
+        consumed=True, verifier_ciphertext='')
+    audit(group, request.user, 'calendar.oauth.client_updated')
     return None
 
 
@@ -1344,10 +1377,7 @@ def admin_user_delete(request, user_id: int):
 
 @_staff_required
 def admin_groups(request):
-    return render(request, 'player/admin_groups.html', {
-        'groups': Group.objects.prefetch_related('memberships__user'),
-        'nav_active': 'settings',
-    })
+    return redirect(reverse('admin_settings') + '#groups')
 
 
 @_staff_required
@@ -1396,7 +1426,7 @@ def admin_group_edit(request, group_id=None):
                         group_song=group_song, user_id=user_id)
             for group_song in group.songs.exclude(status='retired'):
                 _recalculate_song_status(group_song)
-            return redirect(f'{reverse("admin_home")}#groups')
+            return redirect(reverse('admin_settings') + '#groups')
     selected_ids = set(
         group.memberships.values_list('user_id', flat=True) if group else [])
     return render(request, 'player/admin_group_form.html', {
@@ -1411,15 +1441,10 @@ def admin_group_edit(request, group_id=None):
 
 
 @_staff_required
+@require_GET
 def admin_settings(request):
-    site = SiteSettings.load()
-    success = None
-    if request.method == 'POST':
-        _save_site_settings(request, site)
-        success = 'Settings saved.'
     return render(request, 'player/admin_settings.html', {
-        'site': site,
-        'success': success,
+        'groups': Group.objects.annotate(member_count=Count('memberships')),
         'nav_active': 'settings',
     })
 
@@ -1535,8 +1560,8 @@ def setlist_list(request):
     for setlist in setlists:
         total_duration = _setlist_duration_seconds(setlist)
         setlist.total_duration_display = _format_audio_duration(total_duration)
-    has_spotify = SpotifyConnection.objects.filter(user=request.user).exists()
-    spotify_configured = bool(_spotify_config()[0] and _spotify_config()[1])
+    has_spotify = SpotifyConnection.objects.filter(user=request.user, group=request.active_group).exists()
+    spotify_configured = all(_spotify_config(request.active_group.pk))
     return render(request, 'player/setlist_list.html', {
         'setlists': setlists,
         'has_spotify': has_spotify,
@@ -1624,12 +1649,17 @@ def lyrics_song_player(request, song_name: str):
 
 @login_required
 def spotify_connect(request):
-    client_id, _ = _spotify_config()
-    if not client_id:
-        return JsonResponse({'error': 'Spotify client ID is not configured by admin.'}, status=400)
-    state = hashlib.sha256(f'{request.user.pk}:{timezone.now().timestamp()}'.encode('utf-8')).hexdigest()
-    request.session['spotify_oauth_state'] = state
-    request.session['spotify_oauth_next'] = request.GET.get('next', '/setlists/')
+    group_id = request.active_group.pk
+    client_id, client_secret = _spotify_config(group_id)
+    if not client_id or not client_secret:
+        return JsonResponse({'error': 'Spotify is not configured for this band.'}, status=400)
+    state = secrets.token_urlsafe(32)
+    next_url = request.GET.get('next', '')
+    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        next_url = reverse('setlist_list')
+    request.session['spotify_oauth'] = {
+        'state': state, 'group_id': group_id, 'user_id': request.user.pk, 'client_id': client_id, 'next': next_url,
+    }
     params = urlencode({
         'client_id': client_id,
         'response_type': 'code',
@@ -1644,16 +1674,20 @@ def spotify_connect(request):
 @login_required
 def spotify_callback(request):
     state = request.GET.get('state', '')
-    expected = request.session.get('spotify_oauth_state', '')
-    if not state or state != expected:
+    oauth = request.session.get('spotify_oauth', {})
+    if not state or state != oauth.get('state'):
         return JsonResponse({'error': 'Invalid Spotify OAuth state.'}, status=400)
+    request.session.pop('spotify_oauth')
+    group = request.active_group
+    if oauth['group_id'] != group.pk or oauth['user_id'] != request.user.pk:
+        return JsonResponse({'error': 'The active band changed. Connect Spotify again.'}, status=400)
     code = request.GET.get('code', '')
     if not code:
         return JsonResponse({'error': 'Missing Spotify authorization code.'}, status=400)
 
-    client_id, client_secret = _spotify_config()
-    if not client_id or not client_secret:
-        return JsonResponse({'error': 'Spotify client credentials are not configured.'}, status=400)
+    client_id, client_secret = _spotify_config(group.pk)
+    if not client_secret or client_id != oauth['client_id']:
+        return JsonResponse({'error': 'Spotify settings changed. Connect Spotify again.'}, status=400)
 
     token_url = 'https://accounts.spotify.com/api/token'
     creds = base64.b64encode(f'{client_id}:{client_secret}'.encode('utf-8')).decode('utf-8')
@@ -1679,22 +1713,23 @@ def spotify_callback(request):
     expires_in = int(token_data.get('expires_in', 3600))
     me = _spotify_call('GET', 'https://api.spotify.com/v1/me', access)
 
-    conn, _ = SpotifyConnection.objects.get_or_create(user=request.user)
-    conn.spotify_user_id = me.get('id', '')
-    conn.access_token = access
-    conn.refresh_token = refresh or conn.refresh_token
-    conn.token_expires_at = timezone.now() + timedelta(seconds=max(60, expires_in - 60))
-    conn.save()
-
-    next_url = request.session.pop('spotify_oauth_next', '/setlists/')
-    request.session.pop('spotify_oauth_state', None)
-    return redirect(next_url)
+    with transaction.atomic():
+        Group.objects.filter(pk=group.pk).update(name=F('name'))
+        if _spotify_config(group.pk) != (client_id, client_secret):
+            return JsonResponse({'error': 'Spotify settings changed. Connect Spotify again.'}, status=400)
+        conn, _ = SpotifyConnection.objects.get_or_create(user=request.user, group=group)
+        conn.spotify_user_id = me.get('id', '')
+        conn.access_token = access
+        conn.refresh_token = refresh or conn.refresh_token
+        conn.token_expires_at = timezone.now() + timedelta(seconds=max(60, expires_in - 60))
+        conn.save()
+    return redirect(oauth['next'])
 
 
 @login_required
 @require_POST
 def spotify_disconnect(request):
-    SpotifyConnection.objects.filter(user=request.user).delete()
+    SpotifyConnection.objects.filter(user=request.user, group=request.active_group).delete()
     return redirect('setlist_list')
 
 
@@ -2098,7 +2133,7 @@ def setlist_player(request, setlist_id: int):
         'booking_gigs': gig_links(request.user, request.active_group, setlist=sl),
         'setlist_items': setlist_items,
         'can_edit_setlist': sl.owner == request.user or request.user.is_staff,
-        'spotify_configured': bool(_spotify_config()[0] and _spotify_config()[1]),
+        'spotify_configured': all(_spotify_config(request.active_group.pk)),
         'instrument_categories': [
             category for category in TRACK_CATEGORY_ORDER
             if category in present_categories

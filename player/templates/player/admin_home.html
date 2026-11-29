@@ -3,60 +3,32 @@
 {% block title %}Settings – BandMate{% endblock %}
 
 {% block content %}
-<h1 class="page-title settings-page-title">Settings</h1>
+<div class="admin-header">
+  <h1 class="page-title">Settings</h1>
+  <a href="{% url 'admin_settings' %}" class="btn btn-secondary">Site-wide Settings</a>
+</div>
+<p class="settings-intro">Settings for <strong>{{ active_group.name }}</strong>. Integrations are configured for this band.</p>
 
-{% if user.is_staff %}
-
-<section class="settings-section" id="site-settings">
-  <div class="admin-header"><h2>Site Settings</h2></div>
-  {% include "player/_site_settings_form.html" %}
-</section>
+{% if integration_error %}<div class="error-message" role="alert">{{ integration_error }}</div>{% endif %}
+{% if success %}<div class="alert alert-success">{{ success }}</div>{% endif %}
+{% include "player/_band_integration_settings.html" %}
 
 {% if booking_connections %}
-<section class="settings-section feature-content" id="booking-connections">
+<div class="feature-content settings-integrations" id="booking-connections">
   {% with controls=booking_connections %}
     {% include "booking/connection_controls.html" with key_form=controls.key_form policy_form=controls.policy_form credential=controls.credential fingerprint=controls.fingerprint gmail=controls.gmail gmail_form=controls.gmail_form gmail_configured=controls.gmail_configured gmail_send_enabled=controls.gmail_send_enabled jobs=controls.jobs openai_test_key=controls.openai_test_key active_openai_check=controls.active_openai_check gmail_test_key=controls.gmail_test_key pricing_form=controls.pricing_form public_providers=controls.public_providers %}
   {% endwith %}
-</section>
+</div>
+{% else %}
+{% include "player/_calendar_oauth_settings.html" %}
 {% endif %}
-
-<section class="settings-section" id="calendar-oauth">
-  <h2>Google Calendar OAuth</h2>
-  {% url 'calendar_integrations:google_callback' as calendar_callback %}
-  <p>Register this HTTPS redirect URI in Google Cloud. This client is shared across bands.</p>
-  <p><code>https://{{ request.get_host }}{{ calendar_callback }}</code></p>
-  <form method="post" action="{% url 'admin_home' %}#calendar-oauth" class="wiz-form">
-    {% csrf_token %}<input type="hidden" name="action" value="calendar_oauth">
-    {% include "player/feature_form_fields.html" with form=calendar_oauth_form %}
-    <button class="btn btn-add" type="submit">Save Google Calendar OAuth settings</button>
-  </form>
-</section>
-
-<section class="settings-section" id="groups">
-  <div class="admin-header">
-    <h2>Groups</h2>
-    <a href="{% url 'admin_group_add' %}" class="btn btn-add">+ Group</a>
-  </div>
-  <div class="admin-list">
-    {% for group in groups %}
-    <div class="admin-row">
-      <div class="admin-row-info">
-        <span class="admin-row-name">{{ group.name }}</span>
-        <span class="queue-time">{{ group.memberships.count }} members</span>
-      </div>
-      <a href="{% url 'admin_group_edit' group.pk %}" class="btn btn-secondary">Edit</a>
-    </div>
-    {% empty %}
-    <div class="empty-state"><p>No groups configured.</p></div>
-    {% endfor %}
-  </div>
-</section>
 
 <section class="settings-section" id="users">
   <div class="admin-header">
-    <h2>Users</h2>
+    <h2 class="settings-subtitle">Users</h2>
     <a href="{% url 'admin_user_add' %}" class="btn btn-add">+ User</a>
   </div>
+  <p>These user accounts apply across the site.</p>
   <div class="admin-list">
     {% for listed_user in users %}
     <div class="admin-row">
@@ -80,5 +52,4 @@
     {% endfor %}
   </div>
 </section>
-{% endif %}
 {% endblock %}

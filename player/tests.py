@@ -47,6 +47,24 @@ class WizardNavigationTests(TestCase):
             fetch_redirect_response=False,
         )
 
+    def test_metadata_lookup_uses_the_active_bands_key(self):
+        from .models import BandIntegrationSettings
+
+        other = Group.objects.create(name='Other wizard band')
+        BandIntegrationSettings.objects.create(group=self.group, song_api_key='first-band-key')
+        BandIntegrationSettings.objects.create(group=other, song_api_key='other-band-key')
+        wizard = SongWizard.objects.create(created_by=self.admin, current_step='tempo_key',
+            title='Would?', artist='Alice In Chains')
+        url = reverse('wizard_step', args=[wizard.pk, 'tempo_key'])
+        with patch('player.wizard_views.lookup_tempo_key', return_value={}) as lookup:
+            self.assertEqual(self.client.post(url, {'action': 'lookup'}).status_code, 200)
+            lookup.assert_called_once_with('Would?', 'Alice In Chains', 'first-band-key')
+            session = self.client.session
+            session['active_group_id'] = other.pk
+            session.save()
+            self.assertEqual(self.client.post(url, {'action': 'lookup'}).status_code, 200)
+            lookup.assert_called_with('Would?', 'Alice In Chains', 'other-band-key')
+
     def test_metadata_step_saves_click_multiplier_separately(self):
         wizard = SongWizard.objects.create(
             created_by=self.admin, current_step='tempo_key',
@@ -892,7 +910,7 @@ class GroupCatalogTests(TestCase):
 
         self.assertRedirects(
             response,
-            f'{reverse("admin_home")}#groups',
+            f'{reverse("admin_settings")}#groups',
             fetch_redirect_response=False,
         )
         self.assertFalse(GroupMembership.objects.filter(
@@ -970,25 +988,113 @@ class CalendarSourcePermissionsTests(TestCase):
 
         self.assertEqual(response.status_code, 404)
 
-    def test_site_settings_only_show_universal_integrations(self):
+    def test_site_wide_settings_lists_groups_and_links_back(self):
+        other = Group.objects.create(name='Another band')
         self.client.force_login(self.admin)
         self.select_group(self.client, self.group)
+        url = reverse('admin_settings')
 
-        response = self.client.get(reverse('admin_settings'))
+        response = self.client.get(url)
+        self.assertContains(response, '<h1 class="page-title">Site-wide Settings</h1>')
+        self.assertContains(response, 'Back to Settings')
+        self.assertContains(response, reverse('admin_group_edit', args=[other.pk]))
+        self.assertContains(response, '+ Group')
+        self.assertNotContains(response, '+ User')
+        self.assertNotContains(response, 'GetSongBPM / GetSongKey')
+        self.assertRedirects(self.client.get(reverse('admin_groups')), url + '#groups')
 
-        self.assertContains(response, 'Song Lookup API')
-        self.assertContains(response, 'Spotify Integration')
-        self.assertNotContains(response, 'Calendar Sources')
+        self.client.force_login(self.member)
+        self.select_group(self.client, self.group)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
-    def test_admin_settings_home_orders_all_management_sections(self):
+    def test_admin_settings_labels_band_and_orders_subsections(self):
+        from booking.models import BookingSettings
+
+        GroupMembership.objects.create(group=self.group, user=self.admin)
+        BookingSettings.objects.create(group=self.group, enabled=True)
         self.client.force_login(self.admin)
         self.select_group(self.client, self.group)
 
         response = self.client.get(reverse('admin_home'))
         content = response.content.decode()
-
-        self.assertEqual(response.status_code, 200)
-        self.assertLess(content.index('Site Settings'), content.index('Groups'))
-        self.assertLess(content.index('Groups'), content.index('Users'))
-        self.assertContains(response, '+ Group')
+        self.assertContains(response, f'Settings for <strong>{self.group.name}</strong>')
+        self.assertContains(response, reverse('admin_settings'))
+        headings = ['GetSongBPM / GetSongKey', 'Spotify Integration', 'OpenAI',
+            'Gmail', 'Google Calendar OAuth', 'OpenCage', 'Users']
+        positions = [content.index(f'<h2 class="settings-subtitle">{heading}</h2>') for heading in headings]
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(positions[2], content.index('Recent connection checks'))
+        self.assertLess(content.index('Recent connection checks'), positions[3])
+        self.assertNotContains(response, '>Site Settings</h2>')
+        self.assertNotContains(response, '+ Group')
         self.assertContains(response, '+ User')
+
+    def test_saving_song_lookup_and_spotify_updates_only_the_active_band(self):
+        from .models import BandIntegrationSettings, SpotifyConnection
+
+        other = Group.objects.create(name='Other band')
+        other_config = BandIntegrationSettings.objects.create(group=other, song_api_key='other-key',
+            spotify_client_id='other-spotify', spotify_client_secret='other-secret')
+        SpotifyConnection.objects.create(user=self.admin, group=other)
+        self.client.force_login(self.admin)
+        self.select_group(self.client, self.group)
+        url = reverse('admin_home')
+        band_id = {'integration_group_id': str(self.group.pk)}
+        self.assertContains(self.client.post(url, {
+            'action': 'song_lookup', 'song_api_key': 'song-test', **band_id,
+        }), 'Settings saved.')
+        self.assertContains(self.client.post(url, {
+            'action': 'spotify', 'spotify_client_id': 'spotify-test', 'spotify_client_secret': 'secret-test', **band_id,
+        }), 'Settings saved.')
+        self.client.post(url, {'action': 'song_lookup', 'song_api_key': 'updated-song', **band_id})
+        self.client.post(url, {'action': 'spotify', 'spotify_client_id': 'spotify-test', **band_id})
+        config = BandIntegrationSettings.objects.get(group=self.group)
+        self.assertEqual(config.song_api_key, 'updated-song')
+        self.assertEqual((config.spotify_client_id, config.spotify_client_secret), ('spotify-test', 'secret-test'))
+        settings_page = self.client.get(url)
+        self.assertNotContains(settings_page, 'secret-test')
+        self.assertNotContains(settings_page, 'updated-song')
+        self.assertNotContains(settings_page, 'other-spotify')
+        other_config.refresh_from_db()
+        self.assertEqual((other_config.song_api_key, other_config.spotify_client_id), ('other-key', 'other-spotify'))
+
+        SpotifyConnection.objects.create(user=self.admin, group=self.group)
+        self.client.post(url, {'action': 'spotify', 'remove_spotify_client': 'on', **band_id})
+        self.assertFalse(SpotifyConnection.objects.filter(user=self.admin, group=self.group).exists())
+        self.assertTrue(SpotifyConnection.objects.filter(user=self.admin, group=other).exists())
+
+        self.select_group(self.client, other)
+        self.assertContains(self.client.post(url, {'action': 'song_lookup', 'song_api_key': 'wrong', **band_id}),
+            'The active band changed.')
+        other_config.refresh_from_db()
+        self.assertEqual(other_config.song_api_key, 'other-key')
+
+    def test_spotify_oauth_and_disconnect_use_the_active_band(self):
+        from urllib.parse import parse_qs, urlparse
+        from .models import BandIntegrationSettings, SpotifyConnection
+
+        other = Group.objects.create(name='Other band')
+        BandIntegrationSettings.objects.create(group=self.group, spotify_client_id='band-client', spotify_client_secret='band-secret')
+        BandIntegrationSettings.objects.create(group=other, spotify_client_id='other-client', spotify_client_secret='other-secret')
+        SpotifyConnection.objects.create(user=self.admin, group=other, access_token='other-access')
+        self.client.force_login(self.admin)
+        self.select_group(self.client, self.group)
+        start = self.client.get(reverse('spotify_connect'))
+        params = parse_qs(urlparse(start.url).query)
+        self.assertEqual(params['client_id'], ['band-client'])
+        callback = reverse('spotify_callback')
+        data = {'state': params['state'][0], 'code': 'oauth-code'}
+        self.select_group(self.client, other)
+        with patch('player.views.urlrequest.urlopen') as http:
+            self.assertEqual(self.client.get(callback, data).status_code, 400)
+        http.assert_not_called()
+
+        self.select_group(self.client, self.group)
+        start = self.client.get(reverse('spotify_connect'))
+        data['state'] = parse_qs(urlparse(start.url).query)['state'][0]
+        with patch('player.views.urlrequest.urlopen') as http, patch('player.views._spotify_call', return_value={'id': 'user'}):
+            http.return_value.__enter__.return_value.read.return_value = b'{"access_token":"band-access","refresh_token":"band-refresh"}'
+            self.assertRedirects(self.client.get(callback, data), reverse('setlist_list'), fetch_redirect_response=False)
+        self.assertEqual(SpotifyConnection.objects.get(user=self.admin, group=self.group).access_token, 'band-access')
+        self.client.post(reverse('spotify_disconnect'))
+        self.assertEqual(SpotifyConnection.objects.get(user=self.admin).access_token, 'other-access')

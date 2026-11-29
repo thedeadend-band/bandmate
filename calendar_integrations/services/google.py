@@ -1,34 +1,28 @@
 """Small fixed-endpoint Google adapter. Never log tokens, URLs or provider bodies."""
 import json
-from dataclasses import dataclass
 from http.client import HTTPException
 from urllib import request, error, parse
 from django.conf import settings
+from django.db.models import F
 from bandmate.credential_vault import unseal
-from calendar_integrations.models import CalendarGoogleAccount, ConnectedCalendar
-from player.models import SiteSettings
+from calendar_integrations.models import CalendarGoogleAccount, CalendarOAuthClient, ConnectedCalendar
+from player.models import Group
 
 
-@dataclass(repr=False)
-class CalendarOAuthClient:
-    client_id: str
-    redirect_uri: str
-    secret: str
-    encrypted: bool
-
-    def token_parameters(self):
-        secret = unseal(None, 'calendar-oauth-client', self.secret) if self.encrypted else self.secret
-        return {'client_id': self.client_id, 'client_secret': secret}
+def oauth_client(group_id):
+    return (CalendarOAuthClient.objects.filter(group_id=group_id).first()
+            or CalendarOAuthClient(group_id=group_id))
 
 
-def oauth_client(site=None):
-    if site is None:
-        site = SiteSettings.objects.filter(pk=1).first()
-    if site and site.calendar_oauth_client_id:
-        return CalendarOAuthClient(site.calendar_oauth_client_id, site.calendar_oauth_redirect_uri,
-            site.calendar_oauth_secret_ciphertext, True)
-    return CalendarOAuthClient(settings.GOOGLE_CALENDAR_CLIENT_ID, settings.GOOGLE_CALENDAR_REDIRECT_URI,
-        settings.GOOGLE_CALENDAR_CLIENT_SECRET, False)
+def lock_calendar_oauth(group_id):
+    Group.objects.filter(pk=group_id).update(name=F('name'))
+
+
+def token_parameters(client):
+    if not client.client_id or not client.secret_ciphertext:
+        raise ProviderError('calendar_oauth_not_configured')
+    return {'client_id': client.client_id,
+        'client_secret': unseal(client.group_id, 'calendar-oauth-client', client.secret_ciphertext)}
 
 
 class ProviderError(Exception):
@@ -69,10 +63,9 @@ def http_json(url, *, method='GET', body=None, token=None, etag=None, form=False
         raise ProviderError('google_transport') from None
 
 
-def exchange_code(code, verifier):
-    client = oauth_client()
+def exchange_code(client, code, verifier):
     return http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body={
-        **client.token_parameters(), 'redirect_uri': client.redirect_uri, 'code': code, 'code_verifier': verifier,
+        **token_parameters(client), 'redirect_uri': client.redirect_uri, 'code': code, 'code_verifier': verifier,
         'grant_type': 'authorization_code'})
 
 
@@ -124,7 +117,7 @@ class GoogleCalendarClient:
         if not self.token:
             try:
                 tokens = http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body={
-                    **oauth_client().token_parameters(),
+                    **token_parameters(oauth_client(self.group_id)),
                     'refresh_token': unseal(self.group_id, 'google-calendar-refresh', account.refresh_ciphertext),
                     'grant_type': 'refresh_token'})
                 self.token = tokens['access_token']

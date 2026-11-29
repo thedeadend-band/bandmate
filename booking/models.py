@@ -103,7 +103,6 @@ class BookingJob(models.Model):
         GMAIL_TEST = 'gmail_test', 'Gmail connection test'
         GMAIL_IMPORT = 'gmail_import', 'Targeted Gmail import'
         WEB_DISCOVERY = 'web_discovery', 'Public source discovery'
-        WEB_SEARCH = 'web_search', 'Public opportunity and artist search'
         GEOCODE = 'geocode', 'Review location matches'
         AI_EXTRACT = 'ai_extract', 'AI evidence extraction'
         AI_DRAFT = 'ai_draft', 'Review AI draft arrangement'
@@ -500,7 +499,6 @@ class BookingAICycle(models.Model):
 class BookingProviderCredential(models.Model):
     class Provider(models.TextChoices):
         OPENCAGE = 'opencage', 'OpenCage'
-        BRAVE = 'brave', 'Brave Search'
 
     group = models.ForeignKey('player.Group', on_delete=models.CASCADE)
     provider = models.CharField(max_length=20, choices=Provider.choices)

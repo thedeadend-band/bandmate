@@ -28,6 +28,13 @@ class GroupCalendarRole(models.Model):
             name='calendar_valid_role')]
 
 
+class CalendarOAuthClient(models.Model):
+    group = models.OneToOneField('player.Group', on_delete=models.CASCADE)
+    client_id = models.CharField(max_length=512)
+    secret_ciphertext = models.TextField()
+    redirect_uri = models.URLField(max_length=1000)
+
+
 class CalendarGoogleAccount(models.Model):
     """Calendar-only grant; refresh credentials are authenticated ciphertext."""
     group = models.ForeignKey('player.Group', on_delete=models.CASCADE)

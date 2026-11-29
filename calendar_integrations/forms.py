@@ -15,10 +15,13 @@ class CalendarOAuthClientForm(forms.Form):
         widget=forms.URLInput(attrs={'class': 'form-input'}),
         help_text='Enter the exact HTTPS Calendar callback registered with Google Cloud.')
 
-    def __init__(self, *args, site, **kwargs):
+    group_id = forms.IntegerField(widget=forms.HiddenInput)
+
+    def __init__(self, *args, group, **kwargs):
         super().__init__(*args, auto_id='id_calendar_%s', **kwargs)
-        self.client = oauth_client(site)
-        self.initial.update(client_id=self.client.client_id, redirect_uri=self.client.redirect_uri)
+        self.group = group
+        self.client = oauth_client(group.pk)
+        self.initial.update(client_id=self.client.client_id, redirect_uri=self.client.redirect_uri, group_id=group.pk)
 
     def clean_redirect_uri(self):
         uri = self.cleaned_data['redirect_uri']
@@ -30,12 +33,14 @@ class CalendarOAuthClientForm(forms.Form):
 
     def clean(self):
         data = super().clean()
+        if data.get('group_id') != self.group.pk:
+            self.add_error(None, 'The active band changed. Reload Settings before saving.')
         if data.get('client_id') and data['client_id'] != self.client.client_id:
-            if CalendarGoogleAccount.objects.filter(is_connected=True).exists():
+            if CalendarGoogleAccount.objects.filter(group=self.group, is_connected=True).exists():
                 self.add_error('client_id', 'Disconnect existing Google Calendar accounts before changing the client ID.')
             if not data.get('client_secret'):
                 self.add_error('client_secret', 'Enter the secret for the new client ID.')
-        elif not (data.get('client_secret') or self.client.secret):
+        elif not (data.get('client_secret') or self.client.secret_ciphertext):
             self.add_error('client_secret', 'Enter the client secret.')
         return data
 

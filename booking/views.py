@@ -23,7 +23,7 @@ def preferences(request):
 def overview(request):
     role = require_booking(request.user, request.active_group)
     from .models import BookingOpportunity, BookingFollowUp, BookingCandidate, BookingOutreachMessage
-    from .services.records import SuppressionIndex, EDIT_ROLES
+    from .services.records import SuppressionIndex
     from django.utils import timezone
     from datetime import timedelta
     index = SuppressionIndex(request.active_group)
@@ -33,7 +33,7 @@ def overview(request):
     visible_ids = [row.pk for row in opportunities]
     return render(request, 'booking/overview.html', {
         'nav_active': 'booking', 'is_booking_manager': role == BookingMembershipRole.Role.MANAGER,
-        'can_edit': role in EDIT_ROLES, 'opportunity_count': len(opportunities),
+        'opportunity_count': len(opportunities),
         'outreach': BookingOutreachMessage.objects.filter(group=request.active_group,
             draft__opportunity_id__in=visible_ids).order_by('-created_at')[:10],
         'deadlines': [row for row in opportunities if row.verified_deadline and today <= row.verified_deadline <= today + timedelta(days=60)],

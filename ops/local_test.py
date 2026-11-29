@@ -58,8 +58,6 @@ def configure(providers=False):
             'BOOKING_GEOCODER', 'BOOKING_OPENCAGE_KEY'):
         setattr(settings, name, '')
     if not providers:
-        settings.BOOKING_SEARCH_PROVIDER = ''
-        settings.BOOKING_BRAVE_KEY = ''
         settings.BOOKING_PROVIDER_DAILY_LIMIT = 0
         settings.BOOKING_PROVIDER_BAND_DAILY_LIMIT = 0
     if not providers or (not settings.BOOKING_OPENAI_MODELS and not settings.BOOKING_AI_PRICING):
@@ -157,7 +155,7 @@ def setup():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['setup', 'run', 'check', 'worker', '_openai_worker'])
-    parser.add_argument('--providers', action='store_true', help='Load OpenAI and Brave Search settings from the environment.')
+    parser.add_argument('--providers', action='store_true', help='Load provider settings from the environment.')
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:

@@ -1,7 +1,7 @@
 # Records and reviewed research
 
 Phase 3 is implemented on `codex/ai-booking-agent`, with no live provider calls
-performed during development. It includes optional Brave Search/OpenCage adapters,
+performed during development. It includes an optional OpenCage adapter,
 reviewed public artist gigs and separately consented AI extraction. See
 [provider setup and limits](DISCOVERY_PROVIDERS.md).
 

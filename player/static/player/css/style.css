@@ -1896,8 +1896,9 @@ textarea {
 
 .admin-header .page-title { margin-bottom: 0; }
 
-.settings-page-title {
+.settings-intro {
   margin-bottom: 24px;
+  color: var(--text-secondary);
 }
 
 .settings-section {
@@ -1907,14 +1908,25 @@ textarea {
   scroll-margin-top: calc(var(--navbar-h) + 16px);
 }
 
-.settings-section:last-child {
+.settings-section:last-child:not(.settings-integrations > .settings-section) {
   border-bottom: 0;
   margin-bottom: 0;
 }
 
-.settings-section .admin-header h2 {
+.settings-subtitle {
   font-size: 1.2rem;
   font-weight: 700;
+  margin-bottom: 12px;
+}
+
+.admin-header .settings-subtitle {
+  margin-bottom: 0;
+}
+
+.settings-subheading {
+  font-size: 1rem;
+  font-weight: 700;
+  margin: 20px 0 8px;
 }
 
 .admin-form-intro {
@@ -2019,13 +2031,6 @@ textarea {
 
 .admin-form {
   max-width: 480px;
-}
-
-.admin-section-title {
-  font-size: 1rem;
-  font-weight: 700;
-  margin-top: 28px;
-  margin-bottom: 4px;
 }
 
 .success-message {
@@ -3723,6 +3728,24 @@ textarea {
   font-size: 0.85rem;
 }
 .booking-intro { color: var(--text-secondary); margin: 0 0 16px; }
+.review-action {
+  border: 0;
+  padding: 4px 0;
+  background: transparent;
+  color: var(--accent-blue);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.review-action:disabled {
+  color: var(--text-secondary);
+  cursor: wait;
+}
+.review-row-status {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
 .booking-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));

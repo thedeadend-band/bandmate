@@ -52,8 +52,7 @@ class BookingConnectionTests(TestCase):
         self.key_file = Path(self.directory.name) / 'vault'
         self.key_file.write_bytes(Fernet.generate_key() + b'\n')
         self.key_file.chmod(0o600)
-        config = override_settings(BANDMATE_SECRET_KEY_FILE=str(self.key_file), BOOKING_OPENAI_MODELS=('test-model',),
-            GOOGLE_CALENDAR_CLIENT_ID='different-calendar-client')
+        config = override_settings(BANDMATE_SECRET_KEY_FILE=str(self.key_file), BOOKING_OPENAI_MODELS=('test-model',))
         config.enable()
         self.addCleanup(config.disable)
         self.login()
@@ -213,7 +212,7 @@ class BookingConnectionTests(TestCase):
             page = self.client.get(reverse('admin_home'))
             self.assertContains(page, 'data-status-url="' + first['url'] + '"')
             html = page.content.decode()
-            self.assertLess(html.index('Spotify Integration'), html.index('<h2>OpenAI</h2>'))
+            self.assertLess(html.index('Spotify Integration'), html.index('>OpenAI</h2>'))
             self.assertLess(html.index('Save encrypted key'), html.index('Test key connection'))
             self.assertLess(html.index('Test key connection'), html.index('Remove key and disable AI'))
             self.job(BookingGmailConnection.objects.get(group=self.a), kind='gmail_test')
@@ -392,6 +391,8 @@ class BookingConnectionTests(TestCase):
         self.assertEqual(unseal(self.a.pk, 'booking-provider-opencage', credential.key_ciphertext), key)
         page = self.client.get(reverse('admin_home'))
         self.assertContains(page, 'Save OpenCage settings')
+        self.assertNotContains(page, 'Brave Search')
+        self.assertEqual(self.client.post(reverse('booking:connections'), {'action': 'brave'}).status_code, 400)
         self.assertNotContains(page, key)
         with self.assertRaisesMessage(ProviderError, 'provider_not_configured'):
             new_preview(self.b, self.manager, 'geocode', {'query': 'Portland'})

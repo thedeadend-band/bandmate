@@ -78,8 +78,8 @@ Both produce `BookingCandidate` rows for human review. Retention clears Gmail
 references, candidate excerpts and copied evidence while retaining content-free
 dedupe hashes. No remote source can trigger account changes, writes or emails.
 
-Brave Search supplies unverified leads, with a separate approval before fetching
-each source. OpenCage matches require review before coordinate changes. Persisted
+OpenAI web search supplies leads for review. OpenCage can fill missing coordinates
+after a location is saved or approved. Persisted
 provider gates enforce global/per-band quotas and shared request spacing. Public
 artist gigs have their own reviewed records and never imply bookings by this band.
 AI extraction binds consent to an exact candidate excerpt/model/pricing/token scope,

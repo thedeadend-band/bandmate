@@ -6,7 +6,6 @@ in SongWizard and uses a staging directory for intermediate audio files.
 """
 
 import json
-import os
 import subprocess
 from functools import wraps
 from pathlib import Path
@@ -18,7 +17,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from .models import SiteSettings, SongWizard, StemSeparationJob
+from .models import BandIntegrationSettings, SongWizard, StemSeparationJob
 from .tempo import click_bpm, normalize_click_multiplier
 from .wizard_services import (
     lookup_tempo_key, youtube_search, start_youtube_download,
@@ -152,15 +151,12 @@ def step_song_info(request, wiz):
 def step_tempo_key(request, wiz):
     errors = {}
     lookup_result = None
+    api_key = BandIntegrationSettings.for_group(request.active_group.pk).song_api_key
 
     if request.method == 'POST':
         action = request.POST.get('action', '')
 
         if action == 'lookup':
-            site = SiteSettings.load()
-            api_key = (site.song_api_key or site.getsongbpm_api_key
-                       or site.getsongkey_api_key
-                       or os.environ.get('SONG_API_KEY', ''))
             lookup_result = lookup_tempo_key(wiz.title, wiz.artist, api_key)
             if lookup_result.get('tempo'):
                 wiz.tempo = lookup_result['tempo']
@@ -207,15 +203,10 @@ def step_tempo_key(request, wiz):
             wiz.save(update_fields=['current_step'])
             return redirect('wizard_step', wizard_id=wiz.pk, step_name='song_info')
 
-    site = SiteSettings.load()
-    has_api_key = bool(site.song_api_key or site.getsongbpm_api_key
-                       or site.getsongkey_api_key
-                       or os.environ.get('SONG_API_KEY'))
-
     return render(request, 'player/wizard/tempo_key.html', _wizard_context(wiz, 'tempo_key', {
         'errors': errors,
         'lookup_result': lookup_result,
-        'has_api_key': has_api_key,
+        'has_api_key': bool(api_key),
     }))
 
 

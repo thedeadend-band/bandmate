@@ -165,8 +165,8 @@ LOGGING = {
     },
 }
 
-# Legacy fallback for the site-wide Calendar OAuth client in Settings.
 BANDMATE_SECRET_KEY_FILE = os.environ.get('BANDMATE_SECRET_KEY_FILE', '')
+# Legacy credentials are read only when migrating connected bands.
 GOOGLE_CALENDAR_CLIENT_ID = os.environ.get('GOOGLE_CALENDAR_CLIENT_ID', '')
 GOOGLE_CALENDAR_CLIENT_SECRET = os.environ.get('GOOGLE_CALENDAR_CLIENT_SECRET', '')
 GOOGLE_CALENDAR_REDIRECT_URI = os.environ.get('GOOGLE_CALENDAR_REDIRECT_URI', '')
@@ -177,8 +177,6 @@ GOOGLE_CALENDAR_BATCH_SIZE = 25
 BOOKING_OPENAI_MODELS = tuple(value.strip() for value in os.environ.get('BOOKING_OPENAI_MODELS', '').split(',') if value.strip())
 BOOKING_JOB_BATCH_SIZE = 10
 # Legacy fallback for the optional per-band public-data providers in Settings.
-BOOKING_SEARCH_PROVIDER = os.environ.get('BOOKING_SEARCH_PROVIDER', '')
-BOOKING_BRAVE_KEY = os.environ.get('BOOKING_BRAVE_KEY', '')
 BOOKING_GEOCODER = os.environ.get('BOOKING_GEOCODER', '')
 BOOKING_OPENCAGE_KEY = os.environ.get('BOOKING_OPENCAGE_KEY', '')
 BOOKING_PROVIDER_DAILY_LIMIT = int(os.environ.get('BOOKING_PROVIDER_DAILY_LIMIT', '0'))

@@ -189,14 +189,6 @@ class SongWizard(models.Model):
 
 class SiteSettings(models.Model):
     google_calendar_url = models.URLField(max_length=1000, blank=True, default='')
-    calendar_oauth_client_id = models.CharField(max_length=512, blank=True)
-    calendar_oauth_secret_ciphertext = models.TextField(blank=True)
-    calendar_oauth_redirect_uri = models.URLField(max_length=1000, blank=True)
-    spotify_client_id = models.CharField(max_length=255, blank=True, default='')
-    spotify_client_secret = models.CharField(max_length=255, blank=True, default='')
-    getsongbpm_api_key = models.CharField(max_length=255, blank=True, default='')
-    getsongkey_api_key = models.CharField(max_length=255, blank=True, default='')
-    song_api_key = models.CharField(max_length=255, blank=True, default='')
 
     class Meta:
         verbose_name_plural = 'Site settings'
@@ -208,6 +200,17 @@ class SiteSettings(models.Model):
     def load(cls):
         obj, _ = cls.objects.get_or_create(pk=1)
         return obj
+
+
+class BandIntegrationSettings(models.Model):
+    group = models.OneToOneField(Group, on_delete=models.CASCADE)
+    song_api_key = models.CharField(max_length=255, blank=True, default='')
+    spotify_client_id = models.CharField(max_length=255, blank=True, default='')
+    spotify_client_secret = models.CharField(max_length=255, blank=True, default='')
+
+    @classmethod
+    def for_group(cls, group_id):
+        return cls.objects.filter(group_id=group_id).first() or cls(group_id=group_id)
 
 
 class CalendarSource(models.Model):
@@ -394,17 +397,21 @@ class SongCelebrationDismissal(models.Model):
 
 
 class SpotifyConnection(models.Model):
-    user = models.OneToOneField(
+    user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
-        related_name='spotify_connection',
+        related_name='spotify_connections',
     )
+    group = models.ForeignKey(Group, on_delete=models.CASCADE, null=True)
     spotify_user_id = models.CharField(max_length=128, blank=True, default='')
     access_token = models.TextField(blank=True, default='')
     refresh_token = models.TextField(blank=True, default='')
     token_expires_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['user', 'group'], name='spotify_user_band')]
 
     def __str__(self):
         return f'SpotifyConnection({self.user_id})'

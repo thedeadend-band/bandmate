@@ -19,13 +19,12 @@ from .models import (BookingSettings, BookingMembershipRole, BookingOpenAICreden
 from .services.records import digest
 from .services.research_jobs import new_preview, confirm_preview
 from .services.jobs import process_batch
-from .services.providers import BraveSearch, OpenCageGeocoder
+from .services.providers import OpenCageGeocoder
 from .services.extraction import validate_facts
 from .services.imports import purge_messages
 
 
-@override_settings(BOOKING_SEARCH_PROVIDER='brave', BOOKING_BRAVE_KEY='test-public-search',
-    BOOKING_GEOCODER='opencage', BOOKING_OPENCAGE_KEY='test-geocoding',
+@override_settings(BOOKING_GEOCODER='opencage', BOOKING_OPENCAGE_KEY='test-geocoding',
     BOOKING_PROVIDER_DAILY_LIMIT=10, BOOKING_PROVIDER_BAND_DAILY_LIMIT=5,
     BOOKING_PROVIDER_MIN_INTERVAL=1, BOOKING_OPENAI_MODELS=('test-model',),
     BOOKING_AI_PRICING={'test-model': {'input': '1', 'output': '2', 'version': 'test-pricing'}})
@@ -83,57 +82,30 @@ class DiscoveryExtensionTests(TestCase):
         return {'status': 'completed', 'usage': {'input_tokens': 250, 'output_tokens': 100},
             'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps({'facts': facts})}]}], **changes}
 
-    def test_search_preview_discloses_scope_without_network_or_jobs(self):
-        with patch('booking.services.providers.provider_json') as http:
-            response = self.client.post(reverse('booking:research_preview', args=['web_search']),
-                {'query': 'Portland rock cover bands 2027 concerts', 'category': 'artists', 'limit': 5})
-        self.assertEqual(response.status_code, 302)
-        http.assert_not_called()
-        self.assertFalse(BookingJob.objects.exists())
-        page = self.client.get(response.url)
-        self.assertContains(page, 'Brave Search scope')
-        self.assertContains(page, 'Portland rock cover bands')
-        self.login(self.editor)
-        self.assertEqual(self.client.get(reverse('booking:research_preview', args=['web_search'])).status_code, 200)
-
-    @override_settings(BOOKING_BRAVE_KEY='')
-    def test_unconfigured_provider_fails_closed(self):
-        with self.assertRaisesMessage(ProviderError, 'provider_not_configured'):
-            new_preview(self.a, self.manager, 'web_search', {'query': 'public'})
-
-    @override_settings(BOOKING_PROVIDER_BAND_DAILY_LIMIT=0)
-    def test_unconfigured_search_offers_public_url_instead_of_preview(self):
+    def test_retired_search_cannot_create_or_confirm_runs(self):
         url = reverse('booking:research_preview', args=['web_search'])
-        for response in [self.client.get(url), self.client.post(url, {
-                'query': 'public concerts', 'category': 'opportunities', 'limit': 5})]:
-            self.assertContains(response, 'Brave Search API key and positive daily search limits')
-            self.assertContains(response, reverse('booking:research_preview', args=['ai_url']))
-            self.assertNotContains(response, 'Preview scope')
-        self.assertFalse(BookingResearchRun.objects.exists())
+        for response in (self.client.get(url), self.client.post(url, {'query': 'public concerts'})):
+            self.assertEqual(response.status_code, 404)
+        with self.assertRaisesMessage(ProviderError, 'unsupported_research'):
+            new_preview(self.a, self.manager, 'web_search', {'query': 'public concerts'})
+        preview = BookingResearchRun.objects.create(group=self.a, actor=self.manager, kind='web_search',
+            scope={}, scope_hash='', expires_at=timezone.now() + timedelta(minutes=15))
+        with self.assertRaisesMessage(ProviderError, 'unsupported_research'):
+            confirm_preview(self.a, self.manager, preview.pk)
         self.assertFalse(BookingJob.objects.exists())
 
-    def test_search_results_are_unverified_band_local_and_never_fetched(self):
-        run = self.queued('web_search', {'query': 'public concerts', 'category': 'artists', 'limit': 5})
-        with (patch('booking.services.providers.provider_json', return_value={'web': {'results': [
-                {'title': 'Artist gigs', 'url': 'https://venue.example/gigs', 'description': 'Public dates'}]}}) as http,
-                patch('booking.services.discovery.SiteFetcher.fetch') as fetch):
-            process_batch()
-        fetch.assert_not_called()
-        candidate = BookingCandidate.objects.get(group=self.a)
-        self.assertEqual(candidate.source_type, 'search')
-        self.assertNotIn('verified_deadline', candidate.proposed)
-        self.assertEqual(http.call_args.kwargs['headers']['X-Subscription-Token'], 'test-public-search')
-        self.assertFalse(BookingCandidate.objects.filter(group=self.b).exists())
-        run.refresh_from_db()
-        self.assertEqual(run.status, 'succeeded')
+    @override_settings(BOOKING_OPENCAGE_KEY='')
+    def test_unconfigured_geocoder_fails_closed(self):
+        with self.assertRaisesMessage(ProviderError, 'provider_not_configured'):
+            new_preview(self.a, self.manager, 'geocode', {'query': 'public'})
 
     def test_public_provider_global_and_band_quotas(self):
-        self.queued('web_search', {'query': 'public', 'category': 'opportunities', 'limit': 1})
-        with patch('booking.services.providers.BraveSearch.search', return_value=[]):
+        self.queued('geocode', {'query': 'public'})
+        with patch('booking.services.providers.OpenCageGeocoder.locate', return_value=[]):
             process_batch()
         with override_settings(BOOKING_PROVIDER_BAND_DAILY_LIMIT=1):
-            run = self.queued('web_search', {'query': 'public', 'category': 'opportunities', 'limit': 1})
-            with patch('booking.services.providers.BraveSearch.search') as search:
+            run = self.queued('geocode', {'query': 'public'})
+            with patch('booking.services.providers.OpenCageGeocoder.locate') as search:
                 process_batch()
             search.assert_not_called()
             run.refresh_from_db()
@@ -141,23 +113,23 @@ class DiscoveryExtensionTests(TestCase):
         self.assertEqual(BookingProviderRequest.objects.count(), 1)
 
     def test_rate_gate_is_shared_across_bands(self):
-        self.queued('web_search', {'query': 'public', 'category': 'artists', 'limit': 1})
-        with patch('booking.services.providers.BraveSearch.search', return_value=[]):
+        self.queued('geocode', {'query': 'public'})
+        with patch('booking.services.providers.OpenCageGeocoder.locate', return_value=[]):
             process_batch()
-        run = self.queued('web_search', {'query': 'public', 'category': 'artists', 'limit': 1}, group=self.b)
-        with patch('booking.services.providers.BraveSearch.search') as search:
+        run = self.queued('geocode', {'query': 'public'}, group=self.b)
+        with patch('booking.services.providers.OpenCageGeocoder.locate') as search:
             process_batch()
         search.assert_not_called()
         run.refresh_from_db()
         self.assertEqual(run.last_error_code, 'provider_rate_limited')
         self.assertEqual(run.status, 'queued')
 
-    def test_revocation_during_search_discards_results(self):
-        run = self.queued('web_search', {'query': 'public', 'category': 'artists', 'limit': 1})
+    def test_revocation_during_geocoding_discards_results(self):
+        run = self.queued('geocode', {'query': 'public'})
         def revoke(*args, **kwargs):
             BookingSettings.objects.filter(group=self.a).update(enabled=False)
-            return [{'title': 'Do not store', 'url': 'https://venue.example/', 'excerpt': 'Public data'}]
-        with patch('booking.services.providers.BraveSearch.search', side_effect=revoke):
+            return [{'name': 'Do not store', 'latitude': '45.520000', 'longitude': '-122.670000', 'precision': 3}]
+        with patch('booking.services.providers.OpenCageGeocoder.locate', side_effect=revoke):
             process_batch()
         self.assertFalse(BookingCandidate.objects.exists())
         run.refresh_from_db()

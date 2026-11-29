@@ -6,7 +6,6 @@ from urllib.parse import urlencode, urlparse
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import F
 from django.http import Http404, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -16,27 +15,27 @@ from bandmate.credential_vault import seal, unseal, VaultUnavailable
 from booking.models import BookingGmailConnection
 from booking.permissions import can_manage_connections
 from player.group_permissions import audit
-from player.models import SiteSettings
 from .permissions import require_calendar_manager, GOOGLE_READ_SCOPES, GOOGLE_EVENT_WRITE_SCOPE, GOOGLE_WRITER_ROLES
 from .models import GoogleOAuthState, CalendarGoogleAccount, ConnectedCalendar, validate_timezone
-from .services.google import calendar_list_from_token, exchange_code, identity, oauth_client, ProviderError
+from .services.google import calendar_list_from_token, exchange_code, identity, lock_calendar_oauth, oauth_client, ProviderError
 
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def configured(client=None):
-    client = client or oauth_client()
-    return bool(client.client_id and client.secret and urlparse(client.redirect_uri).scheme == 'https')
+def configured(client):
+    return bool(client.client_id and client.secret_ciphertext and urlparse(client.redirect_uri).scheme == 'https')
 
 
 @login_required
 @require_POST
 @sensitive_variables()
+@transaction.atomic
 def connect(request):
     require_calendar_manager(request.user, request.active_group)
-    client = oauth_client()
+    lock_calendar_oauth(request.active_group.pk)
+    client = oauth_client(request.active_group.pk)
     if not configured(client):
         return HttpResponseBadRequest('Add the Google Calendar OAuth client and HTTPS callback in Settings.')
     target = None
@@ -89,7 +88,7 @@ def callback(request):
             raise ProviderError('band_changed')
         if request.GET.get('error') or not request.GET.get('code'):
             raise ProviderError('consent_not_completed')
-        tokens = exchange_code(request.GET['code'], unseal(state.group_id, 'calendar-pkce', state.verifier_ciphertext))
+        tokens = exchange_code(oauth_client(state.group_id), request.GET['code'], unseal(state.group_id, 'calendar-pkce', state.verifier_ciphertext))
         scopes = tokens.get('scope', '').split()
         if not set(GOOGLE_READ_SCOPES).issubset(scopes):
             raise ProviderError('read_scopes_not_granted')
@@ -110,7 +109,7 @@ def callback(request):
         except ProviderError:
             calendars = None
         with transaction.atomic():
-            SiteSettings.objects.filter(pk=1).update(calendar_oauth_client_id=F('calendar_oauth_client_id'))
+            lock_calendar_oauth(state.group_id)
             require_calendar_manager(request.user, request.active_group)
             if not GoogleOAuthState.objects.filter(pk=state.pk).exclude(verifier_ciphertext='').exists():
                 raise ProviderError('connection_changed')
@@ -152,7 +151,7 @@ def accounts(request):
         ]
     return render(request, 'calendar_integrations/google_accounts.html', {
         'accounts': accounts,
-        'oauth_configured': configured(), 'nav_active': 'calendar'})
+        'oauth_configured': configured(oauth_client(request.active_group.pk)), 'nav_active': 'calendar'})
 
 
 @login_required

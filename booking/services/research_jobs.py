@@ -15,7 +15,7 @@ from .imports import import_page, purge_messages
 from .discovery import discover
 from . import ai_research
 
-RESEARCH_KINDS = ('gmail_import', 'web_discovery', 'web_search', 'geocode', 'ai_extract', 'ai_draft', *ai_research.AI_RESEARCH_KINDS)
+RESEARCH_KINDS = ('gmail_import', 'web_discovery', 'geocode', 'ai_extract', 'ai_draft', *ai_research.AI_RESEARCH_KINDS)
 
 
 def new_preview(group, actor, kind, scope, *, automation=None):
@@ -35,9 +35,9 @@ def new_preview(group, actor, kind, scope, *, automation=None):
         from .draft_ai import draft_scope
         scope, _ = draft_scope(group, scope['draft_id'])
         generation = scope['credential_generation']
-    if kind in ('web_search', 'geocode'):
+    if kind == 'geocode':
         from .providers import configured
-        credential = configured('brave' if kind == 'web_search' else 'opencage', group)
+        credential = configured('opencage', group)
         scope = {**scope, 'provider_generation': credential.generation if credential else 0}
     if kind == 'ai_extract':
         from .extraction import extraction_scope
@@ -59,13 +59,15 @@ def confirm_preview(group, actor, run_id):
     lock_band(group)
     require_booking(actor, group, [BookingMembershipRole.Role.MANAGER])
     run = BookingResearchRun.objects.get(group=group, actor=actor, pk=run_id)
+    if run.kind not in RESEARCH_KINDS:
+        raise ProviderError('unsupported_research')
     if run.job_id:
         return run
     if run.status != 'preview' or run.expires_at <= timezone.now():
         raise ProviderError('preview_expired')
-    if run.kind in ('web_search', 'geocode'):
+    if run.kind == 'geocode':
         from .providers import configured
-        credential = configured('brave' if run.kind == 'web_search' else 'opencage', group)
+        credential = configured('opencage', group)
         if (credential.generation if credential else 0) != run.scope.get('provider_generation', 0):
             raise ProviderError('provider_settings_changed')
     if run.kind in ai_research.AI_RESEARCH_KINDS:
@@ -113,9 +115,9 @@ def process_research_job(job):
             result = import_page(job)
         elif job.kind == 'web_discovery':
             result = discover(job)
-        elif job.kind in ('web_search', 'geocode'):
-            from .providers import research_public
-            result = research_public(job)
+        elif job.kind == 'geocode':
+            from .providers import geocode
+            result = geocode(job)
         elif job.kind == 'ai_extract':
             from .extraction import extract
             result = extract(job)

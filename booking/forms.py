@@ -70,7 +70,8 @@ class AIPolicyForm(forms.ModelForm):
             # The old value may no longer be available after rotating a key.
             self.fields['ai_model'].choices += [(self.instance.ai_model, self.instance.ai_model)]
         for field in self.fields.values():
-            field.widget.attrs['class'] = 'form-input'
+            if not isinstance(field.widget, forms.CheckboxInput):
+                field.widget.attrs['class'] = 'form-input'
 
     def clean(self):
         cleaned = super().clean()

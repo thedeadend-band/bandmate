@@ -1,13 +1,53 @@
 {% extends "player/base.html" %}
+{% load static %}
 {% block title %}Booking · Review{% endblock %}
-{% block content %}<div class="section-header"><h1 class="page-title">Booking · Review</h1></div>
+{% block content %}
+<div class="section-header"><h1 class="page-title">Booking · Review</h1></div>
 <h2>Awaiting review</h2>
-{% for label, candidates in review_sections %}
-<h3>{{ label }}</h3>
-<div class="feature-table-scroll booking-table"><table class="feature-table" aria-label="{{ label }}">
-<thead><tr><th>Suggestion</th><th>Research job</th><th>Added</th></tr></thead>
-<tbody>{% for candidate in candidates %}<tr><td><a href="{% url 'booking:candidate' candidate.pk %}">{{ candidate.title }}</a></td><td>{{ candidate.run.get_kind_display }}</td><td>{{ candidate.created_at }}</td></tr>{% empty %}<tr><td colspan="3">No pending suggestions.</td></tr>{% endfor %}</tbody>
-</table></div>
+<div data-review-tables>
+{% for label, candidates, show_actions in review_sections %}
+  <h3>{{ label }}</h3>
+  <div class="feature-table-scroll booking-table">
+    <table class="feature-table" aria-label="{{ label }}">
+      <thead><tr>
+        <th scope="col">Suggestion</th><th scope="col">Research job</th><th scope="col">Added</th>
+        {% if show_actions %}<th scope="col">Accept</th><th scope="col">Reject</th>{% endif %}
+      </tr></thead>
+      <tbody>
+      {% for candidate in candidates %}
+        {% url 'booking:candidate' candidate.pk as candidate_url %}
+        <tr>
+          <td>
+            <a href="{{ candidate_url }}">{{ candidate.title }}</a>
+            {% if show_actions and candidate.run.kind in ai_research_kinds %}
+              <span class="review-row-status" data-review-status role="status"></span>
+              <a href="{{ candidate_url }}" data-review-details hidden>Open suggestion</a>
+            {% endif %}
+          </td>
+          <td>{{ candidate.run.get_kind_display }}</td>
+          <td>{{ candidate.created_at }}</td>
+          {% if show_actions %}
+            {% if candidate.run.kind in ai_research_kinds %}
+            <td>
+              <form method="post" action="{{ candidate_url }}" id="review-{{ candidate.pk }}" data-review-form>
+                {% csrf_token %}
+                <button type="submit" class="review-action" name="action" value="accept" data-review-action aria-label="Accept {{ candidate.title }}">Accept</button>
+              </form>
+            </td>
+            <td>
+              <button type="submit" class="review-action" name="action" value="reject" form="review-{{ candidate.pk }}" data-review-action aria-label="Reject {{ candidate.title }}">Reject</button>
+            </td>
+            {% else %}<td colspan="2">—</td>{% endif %}
+          {% endif %}
+        </tr>
+      {% empty %}
+        <tr><td colspan="{% if show_actions %}5{% else %}3{% endif %}">No pending suggestions.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
 {% endfor %}
+</div>
 {% include "booking/pagination.html" %}
+<script defer src="{% static 'booking/review_actions.js' %}"></script>
 {% endblock %}

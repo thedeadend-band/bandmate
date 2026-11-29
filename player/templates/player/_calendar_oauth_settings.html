@@ -1,0 +1,11 @@
+<section class="settings-section" id="calendar-oauth">
+  <h2 class="settings-subtitle">Google Calendar OAuth</h2>
+  {% url 'calendar_integrations:google_callback' as calendar_callback %}
+  <p>Register this HTTPS redirect URI in Google Cloud. This client is used for {{ active_group.name }}.</p>
+  <p><code>https://{{ request.get_host }}{{ calendar_callback }}</code></p>
+  <form method="post" action="{% url 'admin_home' %}#calendar-oauth" class="wiz-form">
+    {% csrf_token %}<input type="hidden" name="action" value="calendar_oauth">
+    {% include "player/feature_form_fields.html" with form=calendar_oauth_form %}
+    <button class="btn btn-add" type="submit">Save Google Calendar OAuth settings</button>
+  </form>
+</section>

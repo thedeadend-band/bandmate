@@ -41,7 +41,7 @@ def process_batch(*, openai_only=False, review_ai=False):
     jobs = BookingJob.objects.filter(eligible)
     if review_ai:
         from .ai_research import AI_RESEARCH_KINDS
-        jobs = jobs.filter(kind__in=(BookingJob.Kind.OPENAI_TEST, BookingJob.Kind.GEOCODE, BookingJob.Kind.WEB_SEARCH, BookingJob.Kind.WEB_DISCOVERY,
+        jobs = jobs.filter(kind__in=(BookingJob.Kind.OPENAI_TEST, BookingJob.Kind.GEOCODE, BookingJob.Kind.WEB_DISCOVERY,
             *AI_RESEARCH_KINDS))
     elif openai_only:
         jobs = jobs.filter(kind=BookingJob.Kind.OPENAI_TEST)

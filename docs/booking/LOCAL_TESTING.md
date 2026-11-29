@@ -65,7 +65,7 @@ Changes to Python code require restarting this launcher. No system service is in
 The walkthrough starts with no Gmail or Google Calendar connection. Public
 keyword search and geocoding are off until configured, and the Gmail sending
 quota is zero. The launcher runs OpenAI key tests, manually approved Review AI
-jobs, coordinate lookups, and optional Brave Search jobs.
+jobs and coordinate lookups.
 Existing unit/integration tests cover those workflows with mocked transports:
 
 ```sh
@@ -99,7 +99,7 @@ connection. The local launcher keeps the Gmail sending quota at zero. See `GMAIL
 setting up that separate profile. The existing audio wizard can contact its own
 external services if you explicitly use its search/download features.
 
-## OpenCage and optional Brave Search
+## OpenCage
 
 Sign in as the band admin and open **Settings → OpenCage**. Enter the
 API key and a positive daily lookup limit. Click **Find location coordinates**
@@ -107,15 +107,10 @@ on a saved Location or Search Information page with empty coordinates.
 Saving a manual location or confirming a reviewed location also queues a lookup
 when coordinates are missing.
 
-Configure an optional Brave key and daily limit in **Settings → Brave Search**
-if you use the older keyword search. Use an account that permits storing result
-URLs, titles, and snippets as leads.
-See [Discovery provider settings](DISCOVERY_PROVIDERS.md) and
-[Brave's data retention guidance](https://api-dashboard.search.brave.com/documentation/resources/help-feedback).
 For a specific public page, use **URL Search** with the band's OpenAI model.
 
 Existing environment settings are supported as fallbacks. For environment-only
-Brave or OpenAI testing, run the launcher with `--providers`. The standard
+OpenCage or OpenAI testing, run the launcher with `--providers`. The standard
 launcher can also load the legacy `.local-test/openai-models.json` fallback.
 
 These are local test credentials and data, not production configuration. The

@@ -367,6 +367,44 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(hints['Peers'][0]['name'], 'Rock Trio')
         self.assertNotIn('booking@', json.dumps(hints))
 
+    def test_review_table_actions_use_the_same_linked_record_confirmation(self):
+        run = self.start('ai_opportunities')
+        rows = [{'kind': 'opportunity', 'name': name, 'locations': [LOCATION], 'contact': CONTACT,
+            'event_year': '2027', 'source_url': SOURCE, 'application_url': SOURCE, 'quote': 'Applications open for 2027.'}
+            for name in ('Open stage applications', 'Summer gala auditions')]
+        rows[0]['event_date'] = '2027-06-12'
+        with patch('booking.services.ai_research.http_json', side_effect=self.response(rows)):
+            process_batch(review_ai=True)
+        ready = BookingCandidate.objects.get(run=run, title=rows[0]['name'])
+        needs_date = BookingCandidate.objects.get(run=run, title=rows[1]['name'])
+        self.assertNotContains(self.client.get(reverse('booking:overview')), '+ Opportunity')
+        review_page = self.client.get(reverse('booking:research'))
+        self.assertContains(review_page, '<th scope="col">Accept</th><th scope="col">Reject</th>', html=True)
+        self.assertContains(review_page, f'aria-label="Accept {ready.title}"')
+        self.assertContains(review_page, f'aria-label="Reject {needs_date.title}"')
+
+        url = reverse('booking:candidate', args=[needs_date.pk])
+        failure = self.client.post(url, {'action': 'accept'}, HTTP_ACCEPT='application/json')
+        self.assertEqual(failure.status_code, 422)
+        self.assertIn('specific event date', failure.json()['error'])
+        self.assertFalse(BookingLocation.objects.exists())
+        self.assertFalse(BookingContact.objects.exists())
+        needs_date.refresh_from_db()
+        self.assertEqual(needs_date.status, 'pending')
+
+        accepted = self.client.post(reverse('booking:candidate', args=[ready.pk]), {'action': 'accept'},
+            HTTP_ACCEPT='application/json')
+        self.assertEqual(accepted.json(), {'status': 'accepted'})
+        opportunity = BookingOpportunity.objects.get()
+        self.assertEqual(opportunity.contact.email, CONTACT['email'])
+        self.assertEqual(opportunity.venue.name, LOCATION['name'])
+        self.assertTrue(BookingContactLocation.objects.filter(contact=opportunity.contact,
+            location=opportunity.venue).exists())
+        rejected = self.client.post(url, {'action': 'reject'}, HTTP_ACCEPT='application/json')
+        self.assertEqual(rejected.json(), {'status': 'rejected'})
+        self.assertEqual(self.client.post(url, {'action': 'reject'}, HTTP_ACCEPT='application/json').status_code, 409)
+        self.assertNotContains(self.client.get(reverse('booking:research')), needs_date.title)
+
     def test_location_search_targets_event_organizers_and_saves_named_programs(self):
         run = self.start('ai_locations')
         rows = [

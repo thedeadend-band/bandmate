@@ -1,0 +1,42 @@
+<section class="settings-section" id="song-lookup">
+  <h2 class="settings-subtitle">GetSongBPM / GetSongKey</h2>
+  <form method="post" action="{% url 'admin_home' %}#song-lookup" class="admin-form">
+    {% csrf_token %}<input type="hidden" name="action" value="song_lookup">
+    <input type="hidden" name="integration_group_id" value="{{ active_group.pk }}">
+    <p class="form-hint admin-form-intro">Used by the New Song Wizard to look up tempo, key, and time signature. Get a free API key at <a href="https://getsongbpm.com/api" target="_blank" rel="noopener">getsongbpm.com/api</a> or <a href="https://getsongkey.com/api" target="_blank" rel="noopener">getsongkey.com/api</a>.</p>
+
+    <div class="form-group">
+      <label for="song_api_key">API Key</label>
+      <input type="password" id="song_api_key" name="song_api_key" class="form-input" maxlength="255" autocomplete="new-password">
+      {% if integrations.song_api_key %}<p class="form-hint">Leave blank to keep the saved API key.</p>{% endif %}
+    </div>
+
+    {% if integrations.song_api_key %}
+    <label class="checkbox-label"><input type="checkbox" name="remove_song_key"> Remove saved API key</label>
+    {% endif %}
+    <button type="submit" class="btn btn-add">Save song lookup settings</button>
+  </form>
+</section>
+
+<section class="settings-section" id="spotify-settings">
+  <h2 class="settings-subtitle">Spotify Integration</h2>
+  <form method="post" action="{% url 'admin_home' %}#spotify-settings" class="admin-form">
+    {% csrf_token %}<input type="hidden" name="action" value="spotify">
+    <input type="hidden" name="integration_group_id" value="{{ active_group.pk }}">
+    <p class="form-hint admin-form-intro">Configure this band’s Spotify app credentials so users can import and export setlists. Add this Redirect URI to the Spotify developer app: <code>{{ request.scheme }}://{{ request.get_host }}/spotify/callback/</code></p>
+    <div class="form-group">
+      <label for="spotify_client_id">Spotify Client ID</label>
+      <input type="text" id="spotify_client_id" name="spotify_client_id" value="{{ integrations.spotify_client_id }}" maxlength="255" class="form-input" autocomplete="off">
+    </div>
+    <div class="form-group">
+      <label for="spotify_client_secret">Spotify Client Secret</label>
+      <input type="password" id="spotify_client_secret" name="spotify_client_secret" class="form-input" maxlength="255" autocomplete="new-password">
+      {% if integrations.spotify_client_secret %}<p class="form-hint">Leave blank to keep the secret for the saved client ID.</p>{% endif %}
+    </div>
+    {% if integrations.spotify_client_id %}
+    <p class="form-hint">Changing the client ID disconnects Spotify accounts for this band.</p>
+    <label class="checkbox-label"><input type="checkbox" name="remove_spotify_client"> Remove saved client and disconnect Spotify for this band</label>
+    {% endif %}
+    <button type="submit" class="btn btn-add">Save Spotify settings</button>
+  </form>
+</section>

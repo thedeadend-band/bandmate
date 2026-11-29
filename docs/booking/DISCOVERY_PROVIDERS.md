@@ -5,52 +5,35 @@ Migration `0004_discovery_providers_and_artist_research` adds public artist/gig
 records, provider request accounting, candidate AI analysis and ranking evidence.
 All provider tests are mocked; no paid or live account calls were made.
 
-## Public search and geocoding
+## OpenCage geocoding
 
-Two optional fixed-endpoint implementations are supplied: Brave Search and
-OpenCage. Both are off by default. A band admin can save the API keys and daily
-quotas in **Settings**. Enter zero to pause a provider. Existing deployments can
-continue to use the protected service environment as a fallback:
+A band admin can save the OpenCage API key and daily lookup limit in **Settings**.
+Enter zero to pause lookups. Existing deployments can use the protected service
+environment as a fallback:
 
 ```sh
-BOOKING_SEARCH_PROVIDER=brave
 BOOKING_GEOCODER=opencage
 BOOKING_PROVIDER_DAILY_LIMIT=100
 BOOKING_PROVIDER_BAND_DAILY_LIMIT=10
 BOOKING_PROVIDER_MIN_INTERVAL=2
 ```
 
-The quotas above are illustrative, not provider plan entitlements. Supply
-`BOOKING_BRAVE_KEY` and `BOOKING_OPENCAGE_KEY` securely; never use band OpenAI or
-Gmail credentials for these providers. Verify your contract permits the intended
-stored snippets/results and attribution. These provider costs are separate from
-the per-band OpenAI budget, and provider billing remains authoritative.
+Supply `BOOKING_OPENCAGE_KEY` through the protected environment. OpenCage usage is
+separate from the band's OpenAI budget. The settings above are example limits.
 
-Requests use fixed HTTPS hosts, no redirects or inherited proxies, 20-second
-timeouts and 1 MB JSON limits. Error codes never include a URL, key or body.
-Persisted global and band-local daily quotas count started requests even when
-their response is lost. A global per-provider spacing gate prevents concurrent
-bands from exceeding the configured start rate. Throttling/backoff stays in the
-worker. No request happens while rendering or previewing a form.
+The worker submits a public address or place name to OpenCage. Saving a manual
+location or approving an AI-suggested location queues a lookup if the coordinates
+are blank. A successful lookup saves both coordinates and records the match as
+location evidence. The location and band search center pages also offer a manual
+lookup. Stale or suppressed records are rejected.
 
-Managers approve the exact query. Brave returns at most ten unverified leads;
-search snippets never establish a deadline or known location. The worker does not
-fetch result URLs automatically. A manager can create a separate source preview
-from a lead, approve it, then use the existing robots/DNS-pinned page reader.
-Search can target public artist gig calendars and venue opportunities. No private
-mail contents are automatically included in a search query.
+Requests use a fixed HTTPS host, no redirects or inherited proxies, 20-second
+timeouts and a 1 MB JSON limit. OpenCage returns up to five matches and receives
+`no_record=1`. Persisted quotas count started requests even when their response is
+lost. The worker enforces request spacing across bands and keeps keys and queries
+out of errors.
 
-OpenCage returns up to five matches, requesting `no_record=1`. The manager reviews
-the formatted place, coordinates and precision before saving to the selected
-venue or band's search center. Pending lookups never change existing coordinates.
-Changed venue revisions or band preferences reject a stale selection. Precision
-describes the size of a matched place, not the probability it is correct. Stored
-evidence and the review UI identify OpenCage and link its data credits.
-
-Provider references:
-[Brave web search](https://api-dashboard.search.brave.com/api-reference/web/search/get),
-[Brave authentication](https://api-dashboard.search.brave.com/documentation/guides/authentication),
-[OpenCage API and precision](https://opencagedata.com/api).
+[OpenCage API and precision](https://opencagedata.com/api)
 
 ## Public artist references and ranking
 

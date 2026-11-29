@@ -3,7 +3,6 @@
 {% block content %}
 <div class="section-header">
   <h1 class="page-title">Booking</h1>
-  {% if can_edit %}<a class="btn btn-add" href="{% url 'booking:record_new' 'opportunities' %}">+ Opportunity</a>{% endif %}
 </div>
 <p class="booking-intro">{{ opportunity_count }} visible opportunit{{ opportunity_count|pluralize:"y,ies" }}</p>
 <div class="booking-grid">

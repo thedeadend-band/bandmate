@@ -2,7 +2,7 @@
 {% load player_tags %}
 {% block title %}{% if group %}Edit{% else %}Add{% endif %} Group – BandMate{% endblock %}
 {% block content %}
-<a href="{% url 'admin_home' %}#groups" class="back-link">Back to Settings</a>
+<a href="{% url 'admin_settings' %}#groups" class="back-link">Back to Site-wide Settings</a>
 <div class="wiz-content"><h1 class="page-title">{% if group %}Edit {{ group.name }}{% else %}Add Group{% endif %}</h1>
 {% if error %}<div class="error-message">{{ error }}</div>{% endif %}
 {% if group %}<p><a href="{% url 'admin_group_features' group.pk %}" class="btn btn-secondary">Booking and Calendar permissions</a></p>{% endif %}

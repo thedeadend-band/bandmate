@@ -15,8 +15,8 @@ from django.urls import reverse
 from django.utils import timezone
 from bandmate.credential_vault import seal, unseal, rotate, VaultUnavailable
 from bandmate.log_filters import OAuthQueryRedactor
-from player.models import Group, GroupMembership, SiteSettings
-from .models import CalendarGoogleAccount, ConnectedCalendar, GoogleEvent, GroupCalendarRole, GoogleOAuthState, CalendarWriteOperation
+from player.models import Group, GroupMembership
+from .models import CalendarOAuthClient, CalendarGoogleAccount, ConnectedCalendar, GoogleEvent, GroupCalendarRole, GoogleOAuthState, CalendarWriteOperation
 from .permissions import GOOGLE_READ_SCOPES, GOOGLE_EVENT_WRITE_SCOPE
 from .services.google import ProviderError, GoogleCalendarClient
 from .services.sync import sync_calendar, event_values, cache_event
@@ -78,10 +78,13 @@ class GoogleCalendarTests(TestCase):
         self.key_file = Path(self.temp.name) / 'keys'
         self.key_file.write_bytes(Fernet.generate_key() + b'\n')
         self.key_file.chmod(0o600)
-        self.config = override_settings(BANDMATE_SECRET_KEY_FILE=str(self.key_file), GOOGLE_CALENDAR_CLIENT_ID='client',
-            GOOGLE_CALENDAR_CLIENT_SECRET='client-secret', GOOGLE_CALENDAR_REDIRECT_URI='https://bandmate.example/calendar/manage/google/callback/')
+        self.config = override_settings(BANDMATE_SECRET_KEY_FILE=str(self.key_file))
         self.config.enable()
         self.addCleanup(self.config.disable)
+        for group, client_id in ((self.group, 'client'), (self.other, 'other-client')):
+            CalendarOAuthClient.objects.create(group=group, client_id=client_id,
+                secret_ciphertext=seal(group.pk, 'calendar-oauth-client', f'{client_id}-secret'),
+                redirect_uri='https://bandmate.example/calendar/manage/google/callback/')
         self.account.refresh_ciphertext = seal(self.group.pk, 'google-calendar-refresh', 'refresh-a')
         self.account.save()
         self.client.force_login(self.user)
@@ -109,17 +112,19 @@ class GoogleCalendarTests(TestCase):
         return submit(self.user, self.group, self.calendar, action, uuid.uuid4(),
                       self.payload() if action != 'delete' else {}, event, 'version-1' if event else '')
 
-    def test_site_admin_configures_encrypted_calendar_oauth_client(self):
+    def test_site_admin_configures_encrypted_band_calendar_oauth_client(self):
         settings_url = reverse('admin_home')
         redirect_uri = 'https://calendar.example' + reverse('calendar_integrations:google_callback')
         secret = 'example-secret-never-in-html'
-        data = {'action': 'calendar_oauth', 'client_id': 'client', 'client_secret': secret, 'redirect_uri': redirect_uri}
+        data = {'action': 'calendar_oauth', 'client_id': 'client', 'client_secret': secret, 'redirect_uri': redirect_uri, 'group_id': self.group.pk}
         self.assertEqual(self.client.post(settings_url, data).status_code, 404)
         self.user.is_staff = True
         self.user.save(update_fields=['is_staff'])
         self.assertEqual(self.client.post(settings_url, data).status_code, 302)
-        site = SiteSettings.load()
-        self.assertEqual(unseal(None, 'calendar-oauth-client', site.calendar_oauth_secret_ciphertext), secret)
+        client = CalendarOAuthClient.objects.get(group=self.group)
+        self.assertEqual(unseal(self.group.pk, 'calendar-oauth-client', client.secret_ciphertext), secret)
+        with self.assertRaises(VaultUnavailable):
+            unseal(self.other.pk, 'calendar-oauth-client', client.secret_ciphertext)
         page = self.client.get(settings_url)
         self.assertContains(page, redirect_uri)
         self.assertNotContains(page, secret)
@@ -127,11 +132,22 @@ class GoogleCalendarTests(TestCase):
         self.assertEqual(parse_qs(urlparse(response.url).query)['redirect_uri'], [redirect_uri])
         from .services.google import exchange_code
         with patch('calendar_integrations.services.google.http_json') as http:
-            exchange_code('example-code', 'example-verifier')
+            exchange_code(client, 'example-code', 'example-verifier')
         self.assertEqual(http.call_args.kwargs['body']['client_secret'], secret)
         rejected = self.client.post(settings_url, {**data, 'client_id': 'different-client'})
         self.assertContains(rejected, 'Disconnect existing Google Calendar accounts')
-        self.assertEqual(SiteSettings.load().calendar_oauth_client_id, 'client')
+        self.assertEqual(CalendarOAuthClient.objects.get(group=self.group).client_id, 'client')
+        session = self.client.session
+        session['active_group_id'] = self.other.pk
+        session.save()
+        self.assertContains(self.client.post(settings_url, data), 'The active band changed.')
+        self.other_account.is_connected = False
+        self.other_account.save(update_fields=['is_connected'])
+        self.assertEqual(self.client.post(settings_url, {**data, 'client_id': 'new-other-client',
+            'group_id': self.other.pk}).status_code, 302)
+        self.assertEqual(CalendarOAuthClient.objects.get(group=self.other).client_id, 'new-other-client')
+        self.assertEqual(CalendarOAuthClient.objects.get(group=self.group).client_id, 'client')
+        self.assertFalse(GoogleOAuthState.objects.get(group=self.group).consumed)
 
     def test_vault_tenant_purpose_rotation_and_permissions(self):
         ciphertext = seal(self.group.pk, 'google-calendar-refresh', 'private-token')
@@ -429,6 +445,8 @@ class GoogleCalendarTests(TestCase):
             GoogleCalendarClient(self.other_account).calendar('b')
         self.assertEqual(http.call_args_list[0].kwargs['body']['refresh_token'], 'refresh-a')
         self.assertEqual(http.call_args_list[2].kwargs['body']['refresh_token'], 'refresh-b')
+        self.assertEqual(http.call_args_list[0].kwargs['body']['client_id'], 'client')
+        self.assertEqual(http.call_args_list[2].kwargs['body']['client_id'], 'other-client')
         self.assertEqual(http.call_args_list[3].kwargs['token'], 'access-b')
 
     def test_invalid_grant_disables_only_its_account(self):
