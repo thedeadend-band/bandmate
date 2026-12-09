@@ -21,6 +21,8 @@ class ActiveGroupMiddleware:
         request.active_group = None
         if not hasattr(request, 'user') or not request.user.is_authenticated:
             return self.get_response(request)
+        if request.path_info == '/privacy/':
+            return self.get_response(request)
         if any(request.path.startswith(prefix) for prefix in self.EXEMPT_PREFIXES):
             return self.get_response(request)
 

@@ -27,7 +27,7 @@ from django.db import transaction
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_POST, require_safe
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django_ratelimit.decorators import ratelimit
 
@@ -585,6 +585,20 @@ def group_logo(request, group_id: int):
 # ---------------------------------------------------------------------------
 # Page views
 # ---------------------------------------------------------------------------
+
+@require_safe
+def home(request):
+    if request.user.is_authenticated:
+        return song_list(request)
+    return render(request, 'player/public_home.html')
+
+
+@require_safe
+def privacy_policy(request):
+    return render(request, 'player/privacy_policy.html', {
+        'privacy_contact_email': settings.BANDMATE_PRIVACY_EMAIL,
+    })
+
 
 @login_required
 @ensure_csrf_cookie

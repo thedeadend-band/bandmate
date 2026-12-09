@@ -7,7 +7,8 @@ from . import queue_views
 from .group_feature_views import group_features
 
 urlpatterns = [
-    path('', views.song_list, name='song_list'),
+    path('', views.home, name='song_list'),
+    path('privacy/', views.privacy_policy, name='privacy_policy'),
     path('login/', views.login_view, name='login'),
     path('logout/', views.logout_view, name='logout'),
     path('groups/select/', views.group_select, name='group_select'),

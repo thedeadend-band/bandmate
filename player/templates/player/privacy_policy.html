@@ -1,0 +1,52 @@
+{% extends 'player/public_base.html' %}
+
+{% block title %}Privacy Policy · BandMate{% endblock %}
+
+{% block content %}
+  <header class="public-intro">
+    <h1>BandMate Privacy Policy</h1>
+    <p>This policy describes how this BandMate installation collects, uses, shares, and retains data.</p>
+  </header>
+
+  <section class="public-section">
+    <h2>Accounts and band records</h2>
+    <p>BandMate stores account details such as usernames, display names, email addresses when provided, password hashes, and group memberships. It uses session cookies to keep you signed in and protect form submissions. It stores content entered or uploaded by users, including song and rehearsal materials, setlists, schedules, contacts, booking notes, and gigs. BandMate uses this information to run the workspace and share records with authorized members of the relevant band.</p>
+  </section>
+
+  <section class="public-section">
+    <h2>Google Calendar</h2>
+    <p>When you connect Google Calendar, BandMate receives your Google account email and the list of calendars you can access so you can choose which ones to sync. For selected calendars, it stores calendar identifiers and event information such as titles, dates and times, time zones, descriptions, locations, and event links. It uses these details to display events in the band's calendar. If you grant write access and enable it for a calendar, BandMate sends gig details and event updates to Google to carry out the calendar actions requested in BandMate.</p>
+  </section>
+
+  <section class="public-section">
+    <h2>Gmail</h2>
+    <p>When you connect Gmail, BandMate receives your mailbox address and can read messages for booking searches, imports, and reply tracking. Depending on the feature you use, BandMate reads message and thread identifiers, subject lines, senders and recipients, timestamps, and message text. It can retain message metadata and short excerpts to show booking evidence and track correspondence. Enable sending separately if you want BandMate to deliver approved outreach through your Gmail account. BandMate sends the approved recipients, subject, and message text to Gmail for delivery.</p>
+    <p>If you enable OpenAI for the band and run a Gmail AI search or approve AI extraction from imported email, BandMate sends the relevant message details and text to OpenAI to identify possible contacts, locations, or opportunities. Gmail Search can include sender and recipient addresses, subjects, and text from inbox and sent messages. The analysis supports the booking review workflow. BandMate does not use Google user data to train AI models.</p>
+  </section>
+
+  <section class="public-section">
+    <h2>How Google data is protected and shared</h2>
+    <p>BandMate encrypts saved Google OAuth client secrets and refresh tokens. Access to integration settings and retained records is controlled by band membership and account permissions. Authorized band users can see synced events, booking correspondence, and booking records in their workspace. BandMate uses Google data to provide the calendar and email features described here. It does not sell Google user data or use it for advertising.</p>
+    <p>BandMate's use and transfer of information received from Google APIs to any other app will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+  </section>
+
+  <section class="public-section">
+    <h2>Retention, disconnection, and deletion</h2>
+    <p>You can disconnect Gmail in Settings or disconnect Google Calendar from the calendar sources area. Disconnecting stops future access from BandMate and clears its saved refresh token. You can also revoke the grant in your <a href="https://myaccount.google.com/connections">Google Account connections</a>. Previously synced events and reviewed booking records may remain in BandMate.</p>
+    <p>Imported email metadata and excerpts expire after the retention period set by the import or lookup. Gmail Search uses a 30-day period. An administrator can remove retained imported email data sooner under <strong>Booking → Preferences → Imported email retention</strong>. BandMate keeps hashes to prevent re-import and retains separately reviewed booking records and notes. Copies in protected backups follow the site's backup retention policy.</p>
+    <p>Contact the site operator to request access, correction, or removal of account information or retained records, including synced calendar data. We may need to verify your identity or your authority to act for the band before handling a request.</p>
+  </section>
+
+  <section class="public-section">
+    <h2>Privacy contact</h2>
+    {% if privacy_contact_email %}
+    <p>For privacy questions or data requests, email <a href="mailto:{{ privacy_contact_email }}">{{ privacy_contact_email }}</a>.</p>
+    {% else %}
+    <p>For privacy questions or data requests, reach the site operator through the Booking/Contact section on <a href="https://thedeadend.band/">The Dead End's website</a>.</p>
+    {% endif %}
+  </section>
+
+  <footer class="public-footer">
+    <a href="{% url 'song_list' %}">BandMate home</a>
+  </footer>
+{% endblock %}

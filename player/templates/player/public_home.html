@@ -1,0 +1,32 @@
+{% extends 'player/public_base.html' %}
+
+{% block title %}BandMate · Rehearsal, setlists, and booking{% endblock %}
+
+{% block content %}
+  <header class="public-intro">
+    <h1>BandMate</h1>
+    <p>A private workspace for bands to rehearse, build setlists, plan gigs, and manage booking.</p>
+    <a class="btn btn-primary" href="{% url 'login' %}">Sign In</a>
+  </header>
+
+  <div class="public-features">
+    <section>
+      <h2>Rehearse and build setlists</h2>
+      <p>Share a song catalog, practice with audio tracks and lyrics, and put together setlists for upcoming shows.</p>
+    </section>
+    <section>
+      <h2>Plan and book gigs</h2>
+      <p>Coordinate dates with your band and organize venues, contacts, booking opportunities, and confirmed performances.</p>
+    </section>
+  </div>
+
+  <section class="public-section">
+    <h2>Optional Google integrations</h2>
+    <p><strong>Google Calendar</strong> lets a band display events from selected calendars. With write access enabled, the band can publish and update its gigs on a selected calendar.</p>
+    <p><strong>Gmail</strong> helps a band find booking leads and track booking correspondence in a connected mailbox. Optional AI analysis uses selected email text to suggest booking records for review. Sending a message requires separate authorization and an approval for that message.</p>
+  </section>
+
+  <footer class="public-footer">
+    <a href="{% url 'privacy_policy' %}">Privacy Policy</a>
+  </footer>
+{% endblock %}

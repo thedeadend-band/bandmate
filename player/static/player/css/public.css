@@ -1,0 +1,58 @@
+.public-page {
+  max-width: 52rem;
+  padding: clamp(2rem, 6vw, 4.5rem) 1.25rem;
+  line-height: 1.65;
+}
+
+.public-page h1 {
+  font-size: clamp(2rem, 5vw, 3.5rem);
+  line-height: 1.13;
+  margin-bottom: 0.75rem;
+}
+
+.public-page h2 {
+  font-size: 1.25rem;
+  line-height: 1.3;
+  margin-bottom: 0.5rem;
+}
+
+.public-intro p {
+  color: var(--text-secondary);
+  font-size: 1.125rem;
+  max-width: 40rem;
+}
+
+.public-intro .btn {
+  margin-top: 1rem;
+}
+
+.public-features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+  margin-top: 2rem;
+}
+
+.public-features section {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 1.25rem;
+}
+
+.public-section,
+.public-footer {
+  border-top: 1px solid var(--border);
+  margin-top: 1.75rem;
+  padding-top: 1.5rem;
+}
+
+.public-section p + p {
+  margin-top: 0.75rem;
+}
+
+.public-section a,
+.public-footer a {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}

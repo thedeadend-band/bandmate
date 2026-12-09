@@ -53,9 +53,11 @@ done
 .venv/bin/python "$SCRIPT_DIR/ops/backup_sqlite.py" db.sqlite3 "$RELEASE_DIR/db.sqlite3"
 echo "Verified backup and release journal: $RELEASE_DIR"
 
-git merge --ff-only "$RELEASE_SHA"
+# The worker may run as a different user from the root updater.
+# Keep checkout files and dependencies readable while backups use the private umask.
+(umask 022; git merge --ff-only "$RELEASE_SHA")
 [[ "$(git rev-parse HEAD)" == "$RELEASE_SHA" ]]
-.venv/bin/pip install -r requirements.txt --no-cache-dir
+(umask 022; .venv/bin/pip install -r requirements.txt --no-cache-dir)
 .venv/bin/python manage.py check
 .venv/bin/python manage.py makemigrations --check --dry-run
 .venv/bin/python manage.py migrate --noinput
