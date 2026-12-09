@@ -71,7 +71,7 @@ def confirm_preview(group, actor, run_id):
         if (credential.generation if credential else 0) != run.scope.get('provider_generation', 0):
             raise ProviderError('provider_settings_changed')
     if run.kind in ai_research.AI_RESEARCH_KINDS:
-        ai_research.validate_scope(group, run.kind, run.scope)
+        ai_research.validate_scope(group, run.kind, run.scope, approved=False)
         if BookingResearchRun.objects.filter(group=group, kind=run.kind, status__in=['queued', 'running']).exists():
             raise ProviderError('research_already_running')
     if run.kind == 'ai_draft':

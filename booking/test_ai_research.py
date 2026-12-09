@@ -547,19 +547,41 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(list(BookingConversationReference.objects.filter(ai_analyzed=True).values_list('message_id', flat=True)), ['first'])
         self.assertEqual(http.call_count, 4)
         self.assertTrue(BookingAIUsage.objects.filter(job=run.job, result='ai_output_token_limit').exists())
-        self.assertContains(self.client.get(reverse('booking:research_run', args=[run.pk])),
-            'OpenAI reached this run’s output limit of 2048 tokens.')
+        detail_url = reverse('booking:research_run', args=[run.pk])
+        detail = self.client.get(detail_url)
+        self.assertContains(detail, 'OpenAI reached this run’s output limit of 2048 tokens.')
+        self.assertNotContains(detail, 'Preview Gmail Search with the saved limit')
+
+        User.objects.filter(pk=self.user.pk).update(is_staff=True)
+        saved = self.client.post(reverse('admin_home'), {'action': 'policy', 'ai_enabled': 'on',
+            'ai_model': self.config.ai_model, 'monthly_budget_usd': self.config.monthly_budget_usd,
+            'daily_request_limit': self.config.daily_request_limit, 'max_output_tokens': 100000}, follow=True)
+        self.assertContains(saved, 'This band’s output limit is 100,000 tokens.')
+
+        detail = self.client.get(detail_url)
+        self.assertContains(detail, 'This band’s saved output limit is 100000 tokens per email.')
+        self.assertContains(detail, 'Preview Gmail Search with the saved limit')
+        preview = self.client.post(reverse('booking:research_preview', args=['ai_gmail']), follow=True)
+        self.assertContains(preview, 'Maximum output per email 100000 tokens.')
+        self.assertEqual(BookingJob.objects.filter(kind='ai_gmail').count(), 1)
 
     def test_gmail_uses_the_configured_output_limit_for_new_runs(self):
-        from .services.ai_research import validate_scope, search_scope
+        from .services.ai_research import validate_scope
 
         BookingGmailConnection.objects.create(group=self.group, is_connected=True, mailbox='band@example.com',
             granted_scopes=[GMAIL_READ_SCOPE])
-        previous = search_scope(self.group, 'ai_gmail')
+        response = self.client.post(reverse('booking:research_preview', args=['ai_gmail']))
+        self.assertEqual(response.status_code, 302)
+        previous = BookingResearchRun.objects.get(kind='ai_gmail', status='preview')
         self.config.max_output_tokens = 100000
         self.config.save(update_fields=['max_output_tokens'])
-        validate_scope(self.group, 'ai_gmail', previous)
-        self.assertEqual(previous['max_output_tokens'], 2048)
+        validate_scope(self.group, 'ai_gmail', previous.scope)
+        self.assertEqual(previous.scope['max_output_tokens'], 2048)
+        approval = self.client.post(reverse('booking:research_confirm', args=[previous.pk]),
+            {'consent': 'analyze_evidence'})
+        self.assertContains(approval, 'Start a fresh preview from Jobs.', status_code=400)
+        self.assertFalse(BookingJob.objects.filter(kind='ai_gmail').exists())
+        self.client.post(reverse('booking:research_cancel', args=[previous.pk]))
 
         run = self.start('ai_gmail')
         self.assertEqual(run.scope['max_output_tokens'], 100000)

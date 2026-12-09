@@ -219,9 +219,9 @@ def center_coordinates(config):
     return list(point) if point else None
 
 
-def validate_scope(group, kind, scope):
+def validate_scope(group, kind, scope, *, approved=True):
     # Existing Gmail runs retain the cap and cost their users approved.
-    config, policy = ai_policy(group, kind, approved_output_limit=scope.get('max_output_tokens'))
+    config, policy = ai_policy(group, kind, approved_output_limit=scope.get('max_output_tokens') if approved else None)
     if any(scope.get(field) != value for field, value in policy.items()):
         raise ProviderError('ai_scope_changed')
     if kind == 'ai_url':

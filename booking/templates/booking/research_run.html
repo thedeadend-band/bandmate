@@ -3,7 +3,21 @@
 {% block content %}<div class="wiz-content feature-content">
 <h1 class="page-title">{{ run.get_kind_display }}</h1><p>Status: <strong>{{ run.status }}</strong>. {% if run.scope.cities %}Cities searched: {{ run.processed }} of {{ run.scope.cities|length }}.{% else %}Processed: {{ run.processed }}.{% endif %}{% if run.last_error_code %} {{ run.last_error_code }}{% endif %}</p>
 {% if run.last_error_code == 'ai_output_token_limit' %}
-<p role="status">OpenAI reached this run’s output limit of {{ run.scope.max_output_tokens }} tokens. Review Max output tokens in Settings before starting a new run.</p>
+<p role="status">OpenAI reached this run’s output limit of {{ run.scope.max_output_tokens }} tokens.</p>
+{% if gmail_limit_recovery %}
+<p>This band’s saved output limit is {{ gmail_limit_recovery.current_limit }} tokens per email. A run uses the limit shown when it was approved.</p>
+{% if gmail_limit_recovery.can_retry_with_higher_limit %}
+<form method="post" action="{% url 'booking:research_preview' 'ai_gmail' %}">
+  {% csrf_token %}<button class="btn btn-secondary" type="submit">Preview Gmail Search with the saved limit</button>
+</form>
+{% elif gmail_limit_recovery.can_edit_settings %}
+<p><a href="{% url 'admin_home' %}#booking-ai-policy">Review Max output tokens in Settings</a> before starting a new run.</p>
+{% else %}
+<p>Ask a site administrator to review Max output tokens before starting a new run.</p>
+{% endif %}
+{% else %}
+<p>Review Max output tokens before starting a new run.</p>
+{% endif %}
 {% elif run.last_error_code == 'ai_cost_exceeded' %}
 <p role="status">OpenAI reported usage above the approved estimate for a request. Review the model’s pricing and the run’s recorded usage before starting another run.</p>
 {% elif run.last_error_code == 'ai_content_filtered' %}

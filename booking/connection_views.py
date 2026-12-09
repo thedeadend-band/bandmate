@@ -162,7 +162,10 @@ def save_ai_policy(request):
         changes['ai_model_pricing'] = {**prices, changes['ai_model']: form.imported_pricing}
     BookingSettings.objects.filter(pk=config.pk).update(**changes)
     audit(group, request.user, 'booking.ai_policy.updated')
-    messages.success(request, 'AI settings saved.', extra_tags='booking-ai')
+    message = 'AI settings saved.'
+    if changes['ai_enabled']:
+        message += f" This band’s output limit is {changes['max_output_tokens']:,} tokens."
+    messages.success(request, message, extra_tags='booking-ai')
     return None
 
 

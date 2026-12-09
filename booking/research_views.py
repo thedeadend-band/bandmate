@@ -12,7 +12,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from calendar_integrations.services.google import ProviderError
 from player.group_permissions import audit
 from .models import (BookingMembershipRole, BookingResearchRun, BookingAISchedule, BookingAICycle, BookingCandidate,
-    BookingOpportunity, BookingContact, BookingConversationReference, BookingJob, BookingAIUsage)
+    BookingOpportunity, BookingContact, BookingConversationReference, BookingJob, BookingAIUsage, BookingSettings)
 from .permissions import require_booking, can_manage_connections
 from .research_forms import GmailImportForm, DiscoveryForm, GeocodeForm, URLSearchForm, ResultTargetForm, AutomationForm
 from .record_forms import OpportunityForm
@@ -188,6 +188,14 @@ def run_detail(request, run_id):
     run = get_object_or_404(BookingResearchRun, pk=run_id, group=request.active_group)
     result_count, total_cost, average = None, None, None
     result_type = RESULT_TYPES.get(run.kind, ('', ''))[0]
+    gmail_limit_recovery = None
+    if run.kind == 'ai_gmail' and run.last_error_code == 'ai_output_token_limit':
+        current_limit = BookingSettings.objects.values_list('max_output_tokens', flat=True).get(group=request.active_group)
+        gmail_limit_recovery = {
+            'current_limit': current_limit,
+            'can_retry_with_higher_limit': current_limit > run.scope['max_output_tokens'],
+            'can_edit_settings': can_manage_connections(request.user, request.active_group),
+        }
     failed_output_tokens = None
     if run.job_id and run.last_error_code == 'ai_incomplete_or_over_limit':
         failed_output_tokens = BookingAIUsage.objects.filter(group=request.active_group, job_id=run.job_id,
@@ -215,6 +223,7 @@ def run_detail(request, run_id):
             pass
     return render(request, 'booking/research_run.html', {'nav_active': 'booking', 'run': run,
         'result_count': result_count, 'total_cost': total_cost, 'cost_per_result': average, 'result_type': result_type,
+        'gmail_limit_recovery': gmail_limit_recovery,
         'failed_output_tokens': failed_output_tokens,
         'is_manager': role == BookingMembershipRole.Role.MANAGER,
         'can_confirm': role == BookingMembershipRole.Role.MANAGER and run.actor_id == request.user.pk and run.status == 'preview',
@@ -233,6 +242,9 @@ def confirm(request, run_id):
     try:
         confirm_preview(request.active_group, request.user, run_id)
     except ProviderError as exc:
+        if run.kind == 'ai_gmail' and exc.code == 'ai_scope_changed':
+            return render(request, 'booking/ai_search_error.html', {'nav_active': 'booking',
+                'message': 'AI settings changed after this Gmail Search preview was created. Start a fresh preview from Jobs.'}, status=400)
         return HttpResponseBadRequest('Research could not be queued: ' + exc.code)
     return redirect('booking:research_run', run_id=run_id)
 
