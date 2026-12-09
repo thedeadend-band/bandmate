@@ -1919,6 +1919,15 @@ textarea {
   margin-bottom: 12px;
 }
 
+.integration-verified {
+  color: var(--integration-verified-color, #187447);
+  margin-inline-start: 0.4rem;
+}
+
+[data-theme="dark"] .integration-verified {
+  --integration-verified-color: #4ade80;
+}
+
 .admin-header .settings-subtitle {
   margin-bottom: 0;
 }

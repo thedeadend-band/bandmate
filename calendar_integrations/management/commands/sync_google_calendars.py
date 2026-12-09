@@ -29,7 +29,8 @@ class Command(BaseCommand):
                     sync_account(account)
                     CalendarGoogleAccount.objects.filter(pk=account.pk, generation=account.generation).update(calendar_list_requested=False)
                 except (ProviderError, VaultUnavailable) as exc:
-                    CalendarGoogleAccount.objects.filter(pk=account.pk).update(last_error_code=getattr(exc, 'code', 'vault_unavailable'), calendar_list_requested=False)
+                    CalendarGoogleAccount.objects.filter(pk=account.pk, generation=account.generation).update(
+                        last_error_code=getattr(exc, 'code', 'vault_unavailable'), calendar_list_requested=False)
             count = 0
             for op in CalendarWriteOperation.objects.filter(google_calendar__isnull=False,
                     status__in=['pending', 'processing']).filter(Q(retry_at__isnull=True) | Q(retry_at__lte=timezone.now())).order_by('created_at')[:limit]:

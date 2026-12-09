@@ -1,5 +1,5 @@
 <section class="settings-section" id="song-lookup">
-  <h2 class="settings-subtitle">GetSongBPM / GetSongKey</h2>
+  <h2 class="settings-subtitle">GetSongBPM / GetSongKey {% if integrations.song_api_key and integrations.song_api_verified %}{% include 'player/_integration_verified.html' with integration='song-lookup' verified=True %}{% endif %}</h2>
   <form method="post" action="{% url 'admin_home' %}#song-lookup" class="admin-form">
     {% csrf_token %}<input type="hidden" name="action" value="song_lookup">
     <input type="hidden" name="integration_group_id" value="{{ active_group.pk }}">
@@ -19,7 +19,7 @@
 </section>
 
 <section class="settings-section" id="spotify-settings">
-  <h2 class="settings-subtitle">Spotify Integration</h2>
+  <h2 class="settings-subtitle">Spotify Integration {% if spotify_verified %}{% include 'player/_integration_verified.html' with integration='spotify' verified=True %}{% endif %}</h2>
   <form method="post" action="{% url 'admin_home' %}#spotify-settings" class="admin-form">
     {% csrf_token %}<input type="hidden" name="action" value="spotify">
     <input type="hidden" name="integration_group_id" value="{{ active_group.pk }}">

@@ -52,7 +52,8 @@ class BookingConnectionTests(TestCase):
         self.key_file = Path(self.directory.name) / 'vault'
         self.key_file.write_bytes(Fernet.generate_key() + b'\n')
         self.key_file.chmod(0o600)
-        config = override_settings(BANDMATE_SECRET_KEY_FILE=str(self.key_file), BOOKING_OPENAI_MODELS=('test-model',))
+        config = override_settings(BANDMATE_SECRET_KEY_FILE=str(self.key_file), BOOKING_OPENAI_MODELS=('test-model',),
+            BOOKING_AI_PRICING={'test-model': {'input': '1', 'output': '2', 'version': 'test'}})
         config.enable()
         self.addCleanup(config.disable)
         self.login()
@@ -101,21 +102,21 @@ class BookingConnectionTests(TestCase):
     def test_key_encrypted_masked_rotate_remove_and_no_page_network(self):
         key = 'sk-never-display-this-key-12345678'
         with patch('booking.services.connections.http_json') as http:
-            response = self.client.post(reverse('booking:connections'), {'action': 'key', 'api_key': key, 'project_label': 'Our project'})
+            response = self.client.post(reverse('admin_home'), {'action': 'key', 'api_key': key, 'project_label': 'Our project'})
             self.assertEqual(response.status_code, 302)
             credential = BookingOpenAICredential.objects.get(group=self.a)
             self.assertNotIn(key, credential.key_ciphertext)
             self.assertEqual(unseal(self.a.pk, 'booking-openai', credential.key_ciphertext), key)
-            page = self.client.get(reverse('booking:connections'))
+            page = self.client.get(reverse('admin_home'))
             self.assertNotContains(page, key)
             self.assertNotContains(page, credential.key_ciphertext)
             self.assertContains(page, 'Our project')
-            invalid = self.client.post(reverse('booking:connections'), {'action': 'key', 'api_key': key, 'project_label': 'x' * 121})
+            invalid = self.client.post(reverse('admin_home'), {'action': 'key', 'api_key': key, 'project_label': 'x' * 121})
             self.assertNotContains(invalid, key)
             self.client.get(reverse('booking:usage'))
             http.assert_not_called()
         original_generation = credential.generation
-        self.client.post(reverse('booking:connections'), {'action': 'key', 'api_key': 'sk-replacement-example-12345678'})
+        self.client.post(reverse('admin_home'), {'action': 'key', 'api_key': 'sk-replacement-example-12345678'})
         credential.refresh_from_db()
         self.assertEqual(credential.generation, original_generation + 1)
         self.assertEqual(credential.test_status, 'untested')
@@ -126,15 +127,17 @@ class BookingConnectionTests(TestCase):
 
     def test_vault_unavailable_never_saves_key(self):
         with override_settings(BANDMATE_SECRET_KEY_FILE=''):
-            response = self.client.post(reverse('booking:connections'), {'action': 'key', 'api_key': 'sk-example-secret-1234567890'})
+            response = self.client.post(reverse('admin_home'), {'action': 'key', 'api_key': 'sk-example-secret-1234567890'})
         self.assertContains(response, 'vault must be configured')
         self.assertFalse(BookingOpenAICredential.objects.exists())
 
     def test_connections_role_gate_toggle_and_csrf(self):
-        routes = ['booking:connections', 'booking:remove_key', 'booking:gmail_connect', 'booking:gmail_disconnect']
+        routes = ['booking:remove_key', 'booking:gmail_connect', 'booking:gmail_disconnect']
         self.login(self.viewer)
         for route in routes:
             self.assertEqual(self.client.post(reverse(route)).status_code, 404)
+        self.assertEqual(self.client.get(reverse('booking:connections')).status_code, 404)
+        self.assertEqual(self.client.post(reverse('admin_home'), {'action': 'policy'}).status_code, 404)
         self.login()
         BookingSettings.objects.filter(group=self.a).update(enabled=False)
         for route in routes + ['booking:usage']:
@@ -147,6 +150,7 @@ class BookingConnectionTests(TestCase):
         session['active_group_id'] = self.a.pk
         session.save()
         self.assertEqual(client.post(reverse('booking:remove_key')).status_code, 403)
+        self.assertEqual(client.post(reverse('admin_home'), {'action': 'policy'}).status_code, 403)
 
     def test_site_admin_can_enable_openai_without_band_membership(self):
         self.login(self.staff)
@@ -154,7 +158,7 @@ class BookingConnectionTests(TestCase):
         self.assertContains(self.client.get(reverse('admin_home')), 'Add OpenAI API key')
         self.assertEqual(self.client.get(reverse('booking:overview')).status_code, 200)
 
-        settings = reverse('booking:connections')
+        settings = reverse('admin_home')
         secret = 'sk-example-admin-key-1234567890'
         self.assertEqual(self.client.post(settings, {'action': 'key', 'api_key': secret}).status_code, 302)
         check = self.client.post(reverse('booking:test_connection', args=['openai']),
@@ -163,28 +167,36 @@ class BookingConnectionTests(TestCase):
             process_batch(openai_only=True)
         http.assert_called_once()
         self.assertTrue(self.client.get(check['url']).json()['key_validated'])
-        self.assertEqual(self.client.post(settings, {'action': 'policy', 'ai_enabled': 'on',
+        self.assertContains(self.client.get(settings), 'data-integration-verified="openai"')
+        saved = self.client.post(settings, {'action': 'policy', 'ai_enabled': 'on',
             'ai_model': 'test-model', 'monthly_budget_usd': 1, 'daily_request_limit': 2,
-            'max_output_tokens': 1000}).status_code, 302)
+            'max_output_tokens': 1000}, follow=True)
+        self.assertRedirects(saved, settings + '#booking-ai-policy')
+        self.assertContains(saved, 'AI settings saved.')
         self.assertTrue(BookingSettings.objects.get(group=self.a).ai_enabled)
         self.assertFalse(BookingOpenAICredential.objects.filter(group=self.b).exists())
 
         BookingSettings.objects.filter(group=self.a).update(enabled=False)
         self.assertNotContains(self.client.get(reverse('admin_home')), 'Add OpenAI API key')
-        self.assertEqual(self.client.get(settings).status_code, 404)
+        self.assertEqual(self.client.post(settings, {'action': 'policy'}).status_code, 404)
+
+    def test_old_connections_page_only_redirects_to_settings(self):
+        old_url = reverse('booking:connections')
+        self.assertRedirects(self.client.get(old_url), reverse('admin_home') + '#booking-connections')
+        self.assertEqual(self.client.post(old_url, {'action': 'policy'}).status_code, 405)
 
     def test_policy_allowlist_positive_limits_and_tenant_fields(self):
-        unvalidated = self.client.post(reverse('booking:connections'), {'action': 'policy', 'ai_enabled': 'on'})
+        unvalidated = self.client.post(reverse('admin_home'), {'action': 'policy', 'ai_enabled': 'on'})
         self.assertContains(unvalidated, 'Validate the saved API key')
         key = self.credential()
         BookingOpenAICredential.objects.filter(pk=key.pk).update(test_status='succeeded', available_models=['test-model'])
-        response = self.client.post(reverse('booking:connections'), {'action': 'policy', 'ai_enabled': 'on',
+        response = self.client.post(reverse('admin_home'), {'action': 'policy', 'ai_enabled': 'on',
             'ai_model': 'unapproved', 'monthly_budget_usd': 1, 'daily_request_limit': 2, 'max_output_tokens': 1000})
         self.assertContains(response, 'Select a valid choice')
-        response = self.client.post(reverse('booking:connections'), {'action': 'policy', 'ai_enabled': 'on',
+        response = self.client.post(reverse('admin_home'), {'action': 'policy', 'ai_enabled': 'on',
             'ai_model': 'test-model', 'monthly_budget_usd': 0, 'daily_request_limit': 2, 'max_output_tokens': 1000})
         self.assertContains(response, 'positive cost and request limits')
-        self.client.post(reverse('booking:connections'), {'action': 'policy', 'group': self.b.pk, 'enabled': '', 'ai_enabled': 'on',
+        self.client.post(reverse('admin_home'), {'action': 'policy', 'group': self.b.pk, 'enabled': '', 'ai_enabled': 'on',
             'ai_model': 'test-model', 'monthly_budget_usd': '2.5', 'daily_request_limit': 5, 'max_output_tokens': 1000})
         self.assertTrue(BookingSettings.objects.get(group=self.a).enabled)
         self.assertEqual(BookingSettings.objects.get(group=self.a).monthly_budget_usd, Decimal('2.5'))
@@ -236,7 +248,7 @@ class BookingConnectionTests(TestCase):
             page = self.client.get(reverse('admin_home'))
             self.assertContains(page, 'data-status-url="' + first['url'] + '"')
             html = page.content.decode()
-            self.assertLess(html.index('Spotify Integration'), html.index('>OpenAI</h2>'))
+            self.assertLess(html.index('Spotify Integration'), html.index('>OpenAI '))
             self.assertLess(html.index('Save encrypted key'), html.index('Test key connection'))
             self.assertLess(html.index('Test key connection'), html.index('Remove key and disable AI'))
             self.job(BookingGmailConnection.objects.get(group=self.a), kind='gmail_test')
@@ -314,6 +326,7 @@ class BookingConnectionTests(TestCase):
         connection = BookingGmailConnection.objects.get(group=self.a)
         self.assertEqual(connection.mailbox, 'band@example.com')
         self.assertEqual(unseal(self.a.pk, 'gmail-refresh', connection.refresh_ciphertext), 'refresh-private')
+        self.assertContains(self.client.get(reverse('admin_home')), 'data-integration-verified="gmail"')
         self.assertFalse(CalendarGoogleAccount.objects.exists())
         self.assertEqual(self.callback(params).status_code, 400)
         state = GmailOAuthState.objects.get()
@@ -349,11 +362,11 @@ class BookingConnectionTests(TestCase):
 
     @override_settings(GMAIL_OAUTH_CLIENT_ID='legacy-global-id', GMAIL_OAUTH_CLIENT_SECRET='legacy-global-secret')
     def test_gmail_setup_explains_missing_client_without_starting_oauth(self):
-        page = self.client.get(reverse('booking:connections'))
+        page = self.client.get(reverse('admin_home'))
         self.assertContains(page, 'Gmail setup is required')
         self.assertNotContains(page, 'type="submit">Connect Gmail')
         response = self.client.post(reverse('booking:gmail_connect'), {'consent': 'read_profile'})
-        self.assertRedirects(response, reverse('booking:connections'))
+        self.assertRedirects(response, reverse('admin_home') + '#gmail-settings')
         self.assertFalse(GmailOAuthState.objects.exists())
 
     @override_settings(DEBUG=True)
@@ -365,7 +378,7 @@ class BookingConnectionTests(TestCase):
             ['http://127.0.0.1:8000/booking/gmail/callback/'])
 
     def test_gmail_client_settings_are_admin_only_encrypted_and_per_band(self):
-        action = reverse('booking:connections')
+        action = reverse('admin_home')
         settings_page = reverse('admin_home')
         first_client = {
             'action': 'gmail_oauth', 'generation': 0, 'client_id': 'oauth-client-a',
@@ -378,7 +391,7 @@ class BookingConnectionTests(TestCase):
 
         other = self.gmail(self.b, mailbox='other@example.com')
         self.login()
-        self.assertRedirects(self.client.post(action, first_client), settings_page + '#booking-connections')
+        self.assertRedirects(self.client.post(action, first_client), settings_page + '#gmail-settings')
         connection = BookingGmailConnection.objects.get(group=self.a)
         page = self.client.get(settings_page)
         self.assertContains(page, first_client['client_id'])
@@ -404,7 +417,7 @@ class BookingConnectionTests(TestCase):
     def test_admin_saved_opencage_key_is_used_by_worker_and_kept_per_band(self):
         from .services.research_jobs import new_preview, confirm_preview
         key = 'test-opencage-never-render'
-        settings_url = reverse('booking:connections')
+        settings_url = reverse('admin_home')
         data = {'action': 'opencage', 'api_key': key, 'daily_limit': 5, 'generation': 0}
         self.login(self.viewer)
         self.assertEqual(self.client.post(settings_url, data).status_code, 404)
@@ -415,7 +428,7 @@ class BookingConnectionTests(TestCase):
         page = self.client.get(reverse('admin_home'))
         self.assertContains(page, 'Save OpenCage settings')
         self.assertNotContains(page, 'Brave Search')
-        self.assertEqual(self.client.post(reverse('booking:connections'), {'action': 'brave'}).status_code, 400)
+        self.assertEqual(self.client.post(reverse('admin_home'), {'action': 'brave'}).status_code, 400)
         self.assertNotContains(page, key)
         with self.assertRaisesMessage(ProviderError, 'provider_not_configured'):
             new_preview(self.b, self.manager, 'geocode', {'query': 'Portland'})
@@ -426,10 +439,13 @@ class BookingConnectionTests(TestCase):
         self.assertEqual(parse_qs(urlparse(lookup.call_args.args[0]).query)['key'], [key])
         run.refresh_from_db()
         self.assertEqual(run.status, 'succeeded')
+        self.assertContains(self.client.get(settings_url), 'data-integration-verified="opencage"')
+        self.client.post(settings_url, dict(data, api_key='new-opencage-key', generation=credential.generation))
+        self.assertNotContains(self.client.get(settings_url), 'data-integration-verified="opencage"')
 
     def test_admin_model_pricing_overrides_environment_for_one_band(self):
         from .services.extraction import pricing
-        self.assertEqual(self.client.post(reverse('booking:connections'), {
+        self.assertEqual(self.client.post(reverse('admin_home'), {
             'action': 'model_pricing', 'models': 'new-model, 1.25, 2, current-prices'}).status_code, 302)
         config = BookingSettings.objects.get(group=self.a)
         self.assertFalse(config.ai_enabled)
@@ -440,7 +456,8 @@ class BookingConnectionTests(TestCase):
     @override_settings(BOOKING_OPENAI_MODELS=(), BOOKING_AI_PRICING={})
     def test_openai_picker_loads_models_before_pricing_is_configured(self):
         self.credential()
-        settings_url = reverse('booking:connections')
+        BookingSettings.objects.filter(group=self.a).update(ai_enabled=False)
+        settings_url = reverse('admin_home')
         check = self.client.post(reverse('booking:test_connection', args=['openai']),
             {'operation_key': uuid.uuid4()}, HTTP_ACCEPT='application/json').json()
         with patch('booking.services.connections.http_json', return_value={
@@ -456,7 +473,11 @@ class BookingConnectionTests(TestCase):
 
         policy = {'action': 'policy', 'ai_enabled': 'on', 'ai_model': 'new-model',
             'monthly_budget_usd': 1, 'daily_request_limit': 2, 'max_output_tokens': 1000}
-        self.assertContains(self.client.post(settings_url, policy), 'Add pricing for this model')
+        invalid = self.client.post(settings_url, policy)
+        self.assertTemplateUsed(invalid, 'player/admin_home.html')
+        self.assertContains(invalid, 'AI settings were not saved.')
+        self.assertContains(invalid, 'Add pricing for this model')
+        self.assertFalse(BookingSettings.objects.get(group=self.a).ai_enabled)
         self.assertEqual(self.client.post(settings_url, {'action': 'model_pricing',
             'models': 'new-model, 1.25, 2, current-prices'}).status_code, 302)
         self.assertEqual(self.client.post(settings_url, policy).status_code, 302)
@@ -474,7 +495,7 @@ class BookingConnectionTests(TestCase):
     def test_changing_gmail_client_settings_requires_reconnecting(self):
         connection = self.gmail()
         params = self.oauth()
-        action = reverse('booking:connections')
+        action = reverse('admin_home')
         changed = {
             'action': 'gmail_oauth', 'generation': connection.generation,
             'client_id': connection.oauth_client_id, 'client_secret': '',

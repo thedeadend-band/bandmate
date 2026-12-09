@@ -1,5 +1,5 @@
 <section class="settings-section" id="calendar-oauth">
-  <h2 class="settings-subtitle">Google Calendar OAuth</h2>
+  <h2 class="settings-subtitle">Google Calendar OAuth {% if calendar_verified %}{% include 'player/_integration_verified.html' with integration='calendar' verified=True %}{% endif %}</h2>
   {% url 'calendar_integrations:google_callback' as calendar_callback %}
   <p>Register this HTTPS redirect URI in Google Cloud. This client is used for {{ active_group.name }}.</p>
   <p><code>https://{{ request.get_host }}{{ calendar_callback }}</code></p>

@@ -16,7 +16,7 @@
 {% if booking_connections %}
 <div class="feature-content settings-integrations" id="booking-connections">
   {% with controls=booking_connections %}
-    {% include "booking/connection_controls.html" with key_form=controls.key_form policy_form=controls.policy_form credential=controls.credential fingerprint=controls.fingerprint gmail=controls.gmail gmail_form=controls.gmail_form gmail_configured=controls.gmail_configured gmail_send_enabled=controls.gmail_send_enabled jobs=controls.jobs openai_test_key=controls.openai_test_key active_openai_check=controls.active_openai_check gmail_test_key=controls.gmail_test_key pricing_form=controls.pricing_form public_providers=controls.public_providers %}
+    {% include "booking/connection_controls.html" with error=controls.error key_form=controls.key_form policy_form=controls.policy_form credential=controls.credential fingerprint=controls.fingerprint gmail=controls.gmail gmail_form=controls.gmail_form gmail_configured=controls.gmail_configured gmail_verified=controls.gmail_verified gmail_send_enabled=controls.gmail_send_enabled jobs=controls.jobs openai_test_key=controls.openai_test_key active_openai_check=controls.active_openai_check gmail_test_key=controls.gmail_test_key pricing_form=controls.pricing_form public_providers=controls.public_providers %}
   {% endwith %}
 </div>
 {% else %}

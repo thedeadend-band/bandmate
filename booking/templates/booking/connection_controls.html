@@ -1,13 +1,13 @@
 <section class="settings-section">
 {% if error %}<p class="error-text" role="alert">{{ error }}</p>{% endif %}
-<h2 class="settings-subtitle">OpenAI</h2>
+<h2 class="settings-subtitle">OpenAI {% include 'player/_integration_verified.html' with integration='openai' verified=policy_form.key_validated %}</h2>
 <p>Use a separate OpenAI project and key for this band. A saved label cannot verify ownership or billing isolation. Keys are never shared between bands.</p>
 <p><a href="https://platform.openai.com/settings/organization/projects" target="_blank" rel="noopener noreferrer">OpenAI projects and usage</a></p>
 {% if credential.key_ciphertext %}
 <p>Saved key fingerprint: <code>{{ fingerprint }}</code>. Project label: {{ credential.project_label|default:"Not set" }}.</p>
 {% else %}<p>No key saved for this band.</p>{% endif %}
 <h3 class="settings-subheading">{% if credential.key_ciphertext %}Replace API key{% else %}Add OpenAI API key{% endif %}</h3>
-<form method="post" action="{% url 'booking:connections' %}" class="wiz-form">{% csrf_token %}<input type="hidden" name="action" value="key">
+<form method="post" action="{% url 'admin_home' %}#booking-connections" class="wiz-form">{% csrf_token %}<input type="hidden" name="action" value="key">
 {% include "player/feature_form_fields.html" with form=key_form %}<button class="btn btn-add" type="submit">Save encrypted key</button></form>
 {% if credential.key_ciphertext %}
 <div class="feature-actions">
@@ -29,8 +29,10 @@
 <h3 class="settings-subheading">AI limits</h3>
 <p>AI starts disabled. Zero limits block inference. Daily and monthly limits use UTC. Candidate extraction requires configured model pricing and a separate approval for the excerpt and estimated cost. A key test does not enable AI.</p>
 <p data-ai-hint{% if policy_form.key_validated and credential.available_models %} hidden{% endif %}>{% if not policy_form.key_validated %}Save and validate an API key to enable AI and edit its limits.{% elif not credential.available_models %}Run Test key connection to load models available to this key.{% endif %}</p>
-<form method="post" action="{% url 'booking:connections' %}" class="wiz-form" data-ai-policy>
+<form id="booking-ai-policy" method="post" action="{% url 'admin_home' %}#booking-ai-policy" class="wiz-form" data-ai-policy>
   {% csrf_token %}<input type="hidden" name="action" value="policy">
+  {% for message in messages %}{% if 'booking-ai' in message.tags %}<p class="alert alert-success" role="status">{{ message }}</p>{% endif %}{% endfor %}
+  {% if policy_form.errors %}<p class="error-message" role="alert">AI settings were not saved. Review the fields below.</p>{% endif %}
   <div class="form-group">
     <label class="checkbox-label" for="{{ policy_form.ai_enabled.id_for_label }}">{{ policy_form.ai_enabled }} Enable AI</label>
     {{ policy_form.ai_enabled.errors }}{{ policy_form.non_field_errors }}
@@ -45,8 +47,8 @@
 </form>
 {% load static %}<script defer src="{% static 'booking/ai_policy.js' %}"></script>
 <p><a href="{% url 'booking:usage' %}">View usage and estimates</a></p>
-<h3 class="settings-subheading">OpenAI model allowlist and pricing</h3>
-<form method="post" action="{% url 'booking:connections' %}" class="wiz-form">
+<h3 id="booking-model-pricing" class="settings-subheading">OpenAI model allowlist and pricing</h3>
+<form method="post" action="{% url 'admin_home' %}#booking-model-pricing" class="wiz-form">
   {% csrf_token %}<input type="hidden" name="action" value="model_pricing">
   {% include "player/feature_form_fields.html" with form=pricing_form %}
   <p>Test the saved key to load the model list. To use a model for AI jobs, configure its pricing here.</p>
@@ -58,12 +60,12 @@
 </section>
 
 <section class="settings-section" id="gmail-settings">
-<h2 class="settings-subtitle">Gmail</h2>
+<h2 class="settings-subtitle">Gmail {% if gmail_verified %}{% include 'player/_integration_verified.html' with integration='gmail' verified=True %}{% endif %}</h2>
 <p>See the <a href="{% url 'privacy_policy' %}">BandMate Privacy Policy</a> for how message data is used, shared, and removed.</p>
 {% if not gmail_configured %}
 <p role="status">Gmail setup is required. Register an OAuth web client with the Gmail API enabled and enter its settings for this band below.</p>
 {% endif %}
-<form method="post" action="{% url 'booking:connections' %}" class="wiz-form">
+<form method="post" action="{% url 'admin_home' %}#gmail-settings" class="wiz-form">
   {% csrf_token %}<input type="hidden" name="action" value="gmail_oauth">
   {% include "player/feature_form_fields.html" with form=gmail_form %}
   {% if gmail.is_connected %}<p>Changing the OAuth settings disconnects the current mailbox. Reconnect it after saving.</p>{% endif %}
@@ -87,12 +89,12 @@
 
 {% if calendar_oauth_form %}{% include "player/_calendar_oauth_settings.html" %}{% endif %}
 
-{% for provider, label, provider_form, saved, active in public_providers %}
+{% for provider, label, provider_form, saved, active, verified in public_providers %}
 <section class="settings-section" id="booking-public-providers">
-<h2 class="settings-subtitle">{{ label }}</h2>
+<h2 class="settings-subtitle">{{ label }} {% if verified %}{% include 'player/_integration_verified.html' with integration=provider verified=True %}{% endif %}</h2>
 <p>Looks up coordinates for locations and the band’s search center.</p>
 <p role="status">{% if active %}{% if saved %}Using the key saved for this band.{% else %}Using server configuration.{% endif %}{% elif saved %}Key saved. Lookups are paused.{% else %}No active key for this band.{% endif %}</p>
-<form method="post" action="{% url 'booking:connections' %}" class="wiz-form">
+<form method="post" action="{% url 'admin_home' %}#booking-public-providers" class="wiz-form">
   {% csrf_token %}<input type="hidden" name="action" value="{{ provider }}">
   {% include "player/feature_form_fields.html" with form=provider_form %}
   <button class="btn btn-add" type="submit">Save {{ label }} settings</button>

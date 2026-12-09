@@ -384,13 +384,17 @@ def _spotify_refresh(connection):
     with urlrequest.urlopen(req, timeout=30) as resp:
         token_data = json.loads(resp.read().decode('utf-8'))
 
-    connection.access_token = token_data.get('access_token', '')
-    expires_in = int(token_data.get('expires_in', 3600))
-    connection.token_expires_at = timezone.now() + timedelta(seconds=max(60, expires_in - 60))
-    new_refresh = token_data.get('refresh_token')
-    if new_refresh:
-        connection.refresh_token = new_refresh
-    connection.save(update_fields=['access_token', 'refresh_token', 'token_expires_at', 'updated_at'])
+    with transaction.atomic():
+        Group.objects.filter(pk=connection.group_id).update(name=F('name'))
+        if _spotify_config(connection.group_id) != (client_id, client_secret):
+            raise RuntimeError('Spotify settings changed. Retry the connection.')
+        connection.access_token = token_data.get('access_token', '')
+        expires_in = int(token_data.get('expires_in', 3600))
+        connection.token_expires_at = timezone.now() + timedelta(seconds=max(60, expires_in - 60))
+        new_refresh = token_data.get('refresh_token')
+        if new_refresh:
+            connection.refresh_token = new_refresh
+        connection.save(update_fields=['access_token', 'refresh_token', 'token_expires_at', 'updated_at'])
 
 
 def _spotify_access_token(request):
@@ -1206,11 +1210,18 @@ def _save_band_integrations(request, action):
     Group.objects.filter(pk=group.pk).update(name=F('name'))
     config = BandIntegrationSettings.for_group(group.pk)
     if action == 'song_lookup':
+        fields = ['song_api_key']
+        old_key = config.song_api_key
         if request.POST.get('remove_song_key'):
             config.song_api_key = ''
         elif posted['song_api_key']:
             config.song_api_key = posted['song_api_key']
+        if config.song_api_key != old_key:
+            config.song_api_verified = False
+            fields.append('song_api_verified')
     else:
+        fields = ['spotify_client_id', 'spotify_client_secret']
+        old_credentials = (config.spotify_client_id, config.spotify_client_secret)
         client_id = posted['spotify_client_id']
         changed_client = client_id != config.spotify_client_id
         remove = request.POST.get('remove_spotify_client') == 'on'
@@ -1223,18 +1234,24 @@ def _save_band_integrations(request, action):
             config.spotify_client_secret = posted['spotify_client_secret'] or config.spotify_client_secret
         if remove or changed_client:
             SpotifyConnection.objects.filter(group=group).delete()
-    config.save()
+        if (config.spotify_client_id, config.spotify_client_secret) != old_credentials:
+            config.spotify_credentials_changed_at = timezone.now()
+            fields.append('spotify_credentials_changed_at')
+    config.save(update_fields=fields if config.pk else None)
     return ''
 
 
 @_staff_required
-@sensitive_post_parameters('client_secret', 'spotify_client_secret', 'song_api_key')
+@sensitive_post_parameters('api_key', 'client_secret', 'spotify_client_secret', 'song_api_key')
 @sensitive_variables()
 def admin_home(request):
+    from booking.connection_views import CONNECTION_SETTINGS_ACTIONS, connection_context, save_connection_settings
     from booking.permissions import can_manage_connections
     from calendar_integrations.forms import CalendarOAuthClientForm
+    from calendar_integrations.models import CalendarGoogleAccount
     integration_error = None
     calendar_form = None
+    booking_connections = None
     success = None
     if request.method == 'POST':
         action = request.POST.get('action', '')
@@ -1242,18 +1259,34 @@ def admin_home(request):
             calendar_form = save_calendar_oauth(request)
             if calendar_form is None:
                 return redirect(reverse('admin_home') + '#calendar-oauth')
+        elif action in CONNECTION_SETTINGS_ACTIONS:
+            section, booking_connections = save_connection_settings(request, action)
+            if section:
+                return redirect(reverse('admin_home') + section)
         elif action in ('song_lookup', 'spotify'):
             integration_error = _save_band_integrations(request, action)
             if not integration_error:
                 success = 'Settings saved.'
         else:
             return HttpResponseBadRequest('Choose a settings section.')
-    from booking.connection_views import connection_context
-    connections = connection_context(request.active_group) if can_manage_connections(request.user, request.active_group) else {}
+    if booking_connections is None and can_manage_connections(request.user, request.active_group):
+        booking_connections = connection_context(request.active_group)
+    integrations = BandIntegrationSettings.for_group(request.active_group.pk)
+    spotify_connections = SpotifyConnection.objects.filter(group=request.active_group).exclude(
+        access_token='').exclude(spotify_user_id='')
+    if integrations.spotify_credentials_changed_at:
+        spotify_connections = spotify_connections.filter(updated_at__gte=integrations.spotify_credentials_changed_at)
+    calendar_form = calendar_form if calendar_form is not None else CalendarOAuthClientForm(group=request.active_group)
+    calendar_client = calendar_form.client
     return render(request, 'player/admin_home.html', {
-        'booking_connections': connections,
-        'calendar_oauth_form': calendar_form if calendar_form is not None else CalendarOAuthClientForm(group=request.active_group),
-        'integrations': BandIntegrationSettings.for_group(request.active_group.pk),
+        'booking_connections': booking_connections,
+        'calendar_oauth_form': calendar_form,
+        'calendar_verified': bool(calendar_client.pk and calendar_client.secret_ciphertext and
+            CalendarGoogleAccount.objects.filter(group=request.active_group, is_connected=True,
+                calendar_list_requested=False, last_error_code='').exclude(refresh_ciphertext='').exists()),
+        'integrations': integrations,
+        'spotify_verified': bool(integrations.spotify_client_id and integrations.spotify_client_secret
+            and spotify_connections.exists()),
         'integration_error': integration_error,
         'users': User.objects.order_by('username'),
         'success': success,
@@ -1266,7 +1299,7 @@ def admin_home(request):
 def save_calendar_oauth(request):
     from bandmate.credential_vault import seal, VaultUnavailable
     from calendar_integrations.forms import CalendarOAuthClientForm
-    from calendar_integrations.models import GoogleOAuthState
+    from calendar_integrations.models import CalendarGoogleAccount, GoogleOAuthState
     from calendar_integrations.services.google import lock_calendar_oauth
     from .group_permissions import audit
 
@@ -1289,6 +1322,8 @@ def save_calendar_oauth(request):
     client.client_id = data['client_id']
     client.redirect_uri = data['redirect_uri']
     client.save()
+    CalendarGoogleAccount.objects.filter(group=group, is_connected=True).update(
+        calendar_list_requested=True, generation=F('generation') + 1)
     GoogleOAuthState.objects.filter(group=group).exclude(verifier_ciphertext='').update(
         consumed=True, verifier_ciphertext='')
     audit(group, request.user, 'calendar.oauth.client_updated')

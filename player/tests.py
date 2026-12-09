@@ -56,9 +56,11 @@ class WizardNavigationTests(TestCase):
         wizard = SongWizard.objects.create(created_by=self.admin, current_step='tempo_key',
             title='Would?', artist='Alice In Chains')
         url = reverse('wizard_step', args=[wizard.pk, 'tempo_key'])
-        with patch('player.wizard_views.lookup_tempo_key', return_value={}) as lookup:
+        with patch('player.wizard_views.lookup_tempo_key', return_value={'source': 'getsongbpm'}) as lookup:
             self.assertEqual(self.client.post(url, {'action': 'lookup'}).status_code, 200)
             lookup.assert_called_once_with('Would?', 'Alice In Chains', 'first-band-key')
+            self.assertTrue(BandIntegrationSettings.objects.get(group=self.group).song_api_verified)
+            self.assertFalse(BandIntegrationSettings.objects.get(group=other).song_api_verified)
             session = self.client.session
             session['active_group_id'] = other.pk
             session.save()
@@ -1021,13 +1023,39 @@ class CalendarSourcePermissionsTests(TestCase):
         self.assertContains(response, reverse('admin_settings'))
         headings = ['GetSongBPM / GetSongKey', 'Spotify Integration', 'OpenAI',
             'Gmail', 'Google Calendar OAuth', 'OpenCage', 'Users']
-        positions = [content.index(f'<h2 class="settings-subtitle">{heading}</h2>') for heading in headings]
+        positions = [content.index(f'<h2 class="settings-subtitle">{heading}') for heading in headings]
         self.assertEqual(positions, sorted(positions))
         self.assertLess(positions[2], content.index('Recent connection checks'))
         self.assertLess(content.index('Recent connection checks'), positions[3])
         self.assertNotContains(response, '>Site Settings</h2>')
         self.assertNotContains(response, '+ Group')
         self.assertContains(response, '+ User')
+
+    def test_settings_checks_follow_verified_integrations_and_current_credentials(self):
+        from calendar_integrations.models import CalendarGoogleAccount, CalendarOAuthClient
+        from .models import BandIntegrationSettings, SpotifyConnection
+
+        self.client.force_login(self.admin)
+        self.select_group(self.client, self.group)
+        url = reverse('admin_home')
+        BandIntegrationSettings.objects.create(group=self.group, song_api_key='song-key', song_api_verified=True,
+            spotify_client_id='spotify-id', spotify_client_secret='spotify-secret')
+        SpotifyConnection.objects.create(group=self.group, user=self.admin, spotify_user_id='musician', access_token='token')
+        CalendarOAuthClient.objects.create(group=self.group, client_id='calendar-id', secret_ciphertext='encrypted')
+        CalendarGoogleAccount.objects.create(group=self.group, email='band@example.com', is_connected=True,
+            refresh_ciphertext='encrypted')
+
+        page = self.client.get(url)
+        for integration in ('song-lookup', 'spotify', 'calendar'):
+            self.assertContains(page, f'data-integration-verified="{integration}"')
+
+        self.client.post(url, {'action': 'song_lookup', 'integration_group_id': self.group.pk, 'song_api_key': 'replacement'})
+        self.client.post(url, {'action': 'spotify', 'integration_group_id': self.group.pk,
+            'spotify_client_id': 'spotify-id', 'spotify_client_secret': 'replacement'})
+        CalendarGoogleAccount.objects.filter(group=self.group).update(calendar_list_requested=True)
+        page = self.client.get(url)
+        for integration in ('song-lookup', 'spotify', 'calendar'):
+            self.assertNotContains(page, f'data-integration-verified="{integration}"')
 
     def test_saving_song_lookup_and_spotify_updates_only_the_active_band(self):
         from .models import BandIntegrationSettings, SpotifyConnection

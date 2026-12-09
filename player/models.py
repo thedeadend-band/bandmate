@@ -205,8 +205,10 @@ class SiteSettings(models.Model):
 class BandIntegrationSettings(models.Model):
     group = models.OneToOneField(Group, on_delete=models.CASCADE)
     song_api_key = models.CharField(max_length=255, blank=True, default='')
+    song_api_verified = models.BooleanField(default=False)
     spotify_client_id = models.CharField(max_length=255, blank=True, default='')
     spotify_client_secret = models.CharField(max_length=255, blank=True, default='')
+    spotify_credentials_changed_at = models.DateTimeField(null=True, blank=True)
 
     @classmethod
     def for_group(cls, group_id):

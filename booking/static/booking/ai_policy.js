@@ -9,6 +9,7 @@ for (const form of document.querySelectorAll('[data-ai-policy]')) {
   enabled.addEventListener('change', updateFields);
   document.addEventListener('booking:openai-checked', ({detail}) => {
     keyValid = detail.key_validated;
+    document.querySelector('[data-integration-verified="openai"]').hidden = !keyValid;
     const select = form.elements.ai_model;
     const current = select.value;
     select.replaceChildren(new Option('Choose a model', ''));

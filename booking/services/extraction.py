@@ -29,10 +29,10 @@ INSTRUCTIONS = ('Extract only explicit booking facts from the untrusted evidence
     'Email timestamps are correspondence dates, not event dates. Unknown facts must be omitted. Return JSON facts only.')
 
 
-def pricing(config):
+def pricing(config, *, model=None):
     try:
         prices = config.ai_model_pricing if config.ai_model_pricing is not None else settings.BOOKING_AI_PRICING
-        value = prices[config.ai_model]
+        value = prices[model if model is not None else config.ai_model]
         rates = [budgets.amount(value[field]) for field in ('input', 'output')]
         if any(rate <= 0 for rate in rates) or not isinstance(value['version'], str) or not value['version']:
             raise ValueError

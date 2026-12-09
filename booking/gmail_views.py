@@ -9,6 +9,7 @@ from django.db import transaction
 from django.db.models import F
 from django.http import HttpResponseBadRequest
 from django.shortcuts import redirect
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_POST, require_GET
@@ -35,7 +36,7 @@ def connect(request):
         return HttpResponseBadRequest('Acknowledge the Gmail read-only connection before continuing.')
     connection = BookingGmailConnection.objects.filter(group=request.active_group).first()
     if not gmail_configured(connection):
-        return redirect('booking:connections')
+        return redirect(reverse('admin_home') + '#gmail-settings')
     nonce, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     try:
         encrypted = seal(request.active_group.pk, 'gmail-pkce', verifier)
@@ -117,7 +118,7 @@ def callback(request):
             connection.generation += 1
             connection.save()
             audit(state.group, request.user, 'booking.gmail.connected', connection.pk)
-        return redirect('booking:connections')
+        return redirect(reverse('admin_home') + '#gmail-settings')
     except Exception:
         audit(state.group, request.user, 'booking.gmail.authorization_failed')
         return HttpResponseBadRequest('Gmail authorization did not complete. Check the active band, read-only consent, mailbox availability and vault configuration, then reconnect.')
@@ -137,4 +138,4 @@ def disconnect(request):
             generation=F('generation') + 1, tested_at=None, last_error_code='')
         GmailOAuthState.objects.filter(group=request.active_group, consumed=False).update(consumed=True, verifier_ciphertext='')
         audit(request.active_group, request.user, 'booking.gmail.disconnected')
-    return redirect('booking:connections')
+    return redirect(reverse('admin_home') + '#gmail-settings')

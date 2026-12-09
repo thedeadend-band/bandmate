@@ -73,14 +73,22 @@ class AIPolicyForm(forms.ModelForm):
                 field.widget.attrs['class'] = 'form-input'
 
     def clean(self):
+        from calendar_integrations.services.google import ProviderError
         from .services.budgets import allowed_models
+        from .services.extraction import pricing
         cleaned = super().clean()
         if cleaned.get('ai_enabled') and not self.key_validated:
             self.add_error('ai_enabled', 'Validate the saved API key before enabling AI.')
         if cleaned.get('ai_enabled') and (not cleaned.get('ai_model') or not cleaned.get('monthly_budget_usd') or not cleaned.get('daily_request_limit')):
             raise forms.ValidationError('Choose a model and positive cost and request limits before enabling AI.')
-        if cleaned.get('ai_enabled') and cleaned['ai_model'] not in allowed_models(self.instance):
-            self.add_error('ai_model', 'Add pricing for this model in OpenAI model allowlist and pricing before enabling AI.')
+        if cleaned.get('ai_enabled'):
+            model = cleaned['ai_model']
+            try:
+                if model not in allowed_models(self.instance):
+                    raise ProviderError('ai_pricing_unavailable')
+                pricing(self.instance, model=model)
+            except ProviderError:
+                self.add_error('ai_model', 'Add pricing for this model in OpenAI model allowlist and pricing before enabling AI.')
         return cleaned
 
 

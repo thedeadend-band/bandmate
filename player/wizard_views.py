@@ -158,6 +158,9 @@ def step_tempo_key(request, wiz):
 
         if action == 'lookup':
             lookup_result = lookup_tempo_key(wiz.title, wiz.artist, api_key)
+            if api_key and lookup_result.get('source') == 'getsongbpm':
+                BandIntegrationSettings.objects.filter(group=request.active_group,
+                    song_api_key=api_key, song_api_verified=False).update(song_api_verified=True)
             if lookup_result.get('tempo'):
                 wiz.tempo = lookup_result['tempo']
             if lookup_result.get('key'):
