@@ -28,7 +28,7 @@
 {% endif %}
 <h3 class="settings-subheading">AI limits</h3>
 <p>AI starts disabled. Zero limits block inference. Daily and monthly limits use UTC. Candidate extraction requires configured model pricing and a separate approval for the excerpt and estimated cost. A key test does not enable AI.</p>
-<p data-ai-hint{% if policy_form.key_validated and credential.available_models %} hidden{% endif %}>{% if not policy_form.key_validated %}Save and validate an API key to enable AI and edit its limits.{% elif not credential.available_models %}No allowed models were found. Configure the model allowlist and validate the key again.{% endif %}</p>
+<p data-ai-hint{% if policy_form.key_validated and credential.available_models %} hidden{% endif %}>{% if not policy_form.key_validated %}Save and validate an API key to enable AI and edit its limits.{% elif not credential.available_models %}Run Test key connection to load models available to this key.{% endif %}</p>
 <form method="post" action="{% url 'booking:connections' %}" class="wiz-form" data-ai-policy>
   {% csrf_token %}<input type="hidden" name="action" value="policy">
   <div class="form-group">
@@ -49,7 +49,7 @@
 <form method="post" action="{% url 'booking:connections' %}" class="wiz-form">
   {% csrf_token %}<input type="hidden" name="action" value="model_pricing">
   {% include "player/feature_form_fields.html" with form=pricing_form %}
-  <p>Run the key connection test again after adding a model.</p>
+  <p>Test the saved key to load the model list. To use a model for AI jobs, configure its pricing here.</p>
   <button class="btn btn-add" type="submit">Save model pricing</button>
 </form>
 <h3 class="settings-subheading">Recent connection checks</h3>

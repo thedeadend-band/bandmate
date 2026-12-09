@@ -17,7 +17,7 @@ for (const form of document.querySelectorAll('[data-ai-policy]')) {
     const hint = document.querySelector('[data-ai-hint]');
     hint.hidden = keyValid && detail.models.length > 0;
     hint.textContent = keyValid
-      ? 'No allowed models were found. Configure the model allowlist and validate the key again.'
+      ? 'Run Test key connection to load models available to this key.'
       : 'Save and validate an API key to enable AI and edit its limits.';
     updateFields();
   });
@@ -67,6 +67,7 @@ if (check) {
     running = false;
     const status = data.status === 'succeeded' ? 'OpenAI key validated.'
       : data.status === 'cancelled' ? 'OpenAI key test cancelled.'
+      : data.error === 'no_openai_models' ? 'OpenAI returned no models for this key.'
       : `OpenAI key test failed${data.error ? ' (' + data.error + ')' : ''}.`;
     display(status, false);
     document.dispatchEvent(new CustomEvent('booking:openai-checked', {detail: data}));

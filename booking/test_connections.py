@@ -192,7 +192,7 @@ class BookingConnectionTests(TestCase):
 
     def test_two_keys_and_no_global_fallback(self):
         a, b = self.credential(), self.credential(self.b, 'sk-other-band-private-key')
-        with patch('booking.services.connections.http_json', return_value={'data': [{'id': 'test-model'}, {'id': 'not-allowed'}]}) as http:
+        with patch('booking.services.connections.http_json', return_value={'data': [{'id': 'test-model'}]}) as http:
             for credential in [a, b]:
                 job = self.job(credential)
                 self.assertEqual(test_openai(job), ['test-model'])
@@ -274,7 +274,8 @@ class BookingConnectionTests(TestCase):
     def test_retry_backoff_and_failure_isolation(self):
         a, b = self.credential(), self.credential(self.b)
         ja, jb = self.job(a), self.job(b)
-        with patch('booking.services.connections.http_json', side_effect=[ProviderError('private-secret-body', 429), {'data': []}]):
+        with patch('booking.services.connections.http_json', side_effect=[
+                ProviderError('private-secret-body', 429), {'data': [{'id': 'test-model'}]}]):
             process_batch()
         ja.refresh_from_db(); jb.refresh_from_db()
         self.assertEqual((ja.status, jb.status), ('pending', 'succeeded'))
@@ -289,7 +290,7 @@ class BookingConnectionTests(TestCase):
     def test_expired_read_lease_recovers_once(self):
         job = self.job(self.credential())
         BookingJob.objects.filter(pk=job.pk).update(status='processing', attempts=1, lease_until=timezone.now() - timedelta(minutes=1))
-        with patch('booking.services.connections.http_json', return_value={'data': []}) as http:
+        with patch('booking.services.connections.http_json', return_value={'data': [{'id': 'test-model'}]}) as http:
             process_batch(); process_batch()
             http.assert_called_once()
         self.assertEqual(BookingAIUsage.objects.count(), 1)
@@ -428,7 +429,6 @@ class BookingConnectionTests(TestCase):
 
     def test_admin_model_pricing_overrides_environment_for_one_band(self):
         from .services.extraction import pricing
-        credential = self.credential()
         self.assertEqual(self.client.post(reverse('booking:connections'), {
             'action': 'model_pricing', 'models': 'new-model, 1.25, 2, current-prices'}).status_code, 302)
         config = BookingSettings.objects.get(group=self.a)
@@ -436,9 +436,40 @@ class BookingConnectionTests(TestCase):
         self.assertIsNone(BookingSettings.objects.get(group=self.b).ai_model_pricing)
         config.ai_model = 'new-model'
         self.assertEqual(pricing(config)['input'], '1.25')
+
+    @override_settings(BOOKING_OPENAI_MODELS=(), BOOKING_AI_PRICING={})
+    def test_openai_picker_loads_models_before_pricing_is_configured(self):
+        self.credential()
+        settings_url = reverse('booking:connections')
+        check = self.client.post(reverse('booking:test_connection', args=['openai']),
+            {'operation_key': uuid.uuid4()}, HTTP_ACCEPT='application/json').json()
         with patch('booking.services.connections.http_json', return_value={
-                'data': [{'id': 'test-model'}, {'id': 'new-model'}]}):
-            self.assertEqual(test_openai(self.job(credential)), ['new-model'])
+                'data': [{'id': 'test-model'}, {'id': 'new-model'}, {}, {'id': 'new-model'}]}):
+            process_batch(openai_only=True)
+
+        status = self.client.get(check['url']).json()
+        self.assertTrue(status['key_validated'])
+        self.assertEqual(status['models'], ['new-model', 'test-model'])
+        page = self.client.get(reverse('admin_home'))
+        for model in status['models']:
+            self.assertContains(page, f'<option value="{model}"')
+
+        policy = {'action': 'policy', 'ai_enabled': 'on', 'ai_model': 'new-model',
+            'monthly_budget_usd': 1, 'daily_request_limit': 2, 'max_output_tokens': 1000}
+        self.assertContains(self.client.post(settings_url, policy), 'Add pricing for this model')
+        self.assertEqual(self.client.post(settings_url, {'action': 'model_pricing',
+            'models': 'new-model, 1.25, 2, current-prices'}).status_code, 302)
+        self.assertEqual(self.client.post(settings_url, policy).status_code, 302)
+        self.assertTrue(BookingSettings.objects.get(group=self.a).ai_enabled)
+
+    def test_openai_check_reports_empty_model_list(self):
+        job = self.job(self.credential())
+        with patch('booking.services.connections.http_json', return_value={'data': []}):
+            process_batch(openai_only=True)
+        status = self.client.get(reverse('booking:openai_check_status', args=[job.pk])).json()
+        self.assertEqual(status['status'], 'failed')
+        self.assertEqual(status['error'], 'no_openai_models')
+        self.assertFalse(status['key_validated'])
 
     def test_changing_gmail_client_settings_requires_reconnecting(self):
         connection = self.gmail()

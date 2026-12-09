@@ -48,7 +48,7 @@ class OpenAIKeyForm(forms.Form):
 
 
 class AIPolicyForm(forms.ModelForm):
-    ai_model = forms.ChoiceField(required=False, label='Allowed model')
+    ai_model = forms.ChoiceField(required=False, label='Model')
 
     class Meta:
         model = BookingSettings
@@ -58,9 +58,7 @@ class AIPolicyForm(forms.ModelForm):
     def __init__(self, *args, credential=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.key_validated = bool(credential and credential.key_ciphertext and credential.test_status == 'succeeded')
-        from .services.budgets import allowed_models
-        models = [model for model in allowed_models(self.instance)
-            if self.key_validated and model in credential.available_models]
+        models = credential.available_models if self.key_validated else []
         self.fields['ai_model'].choices = [('', 'Choose a model')] + [(model, model) for model in models]
         if not self.is_bound:
             self.initial['ai_enabled'] = self.key_validated and self.instance.ai_enabled
@@ -68,17 +66,21 @@ class AIPolicyForm(forms.ModelForm):
             for name in ('ai_model', 'monthly_budget_usd', 'daily_request_limit', 'max_output_tokens'):
                 self.fields[name].disabled = True
             # The old value may no longer be available after rotating a key.
-            self.fields['ai_model'].choices += [(self.instance.ai_model, self.instance.ai_model)]
+            if self.instance.ai_model and self.instance.ai_model not in models:
+                self.fields['ai_model'].choices += [(self.instance.ai_model, self.instance.ai_model)]
         for field in self.fields.values():
             if not isinstance(field.widget, forms.CheckboxInput):
                 field.widget.attrs['class'] = 'form-input'
 
     def clean(self):
+        from .services.budgets import allowed_models
         cleaned = super().clean()
         if cleaned.get('ai_enabled') and not self.key_validated:
             self.add_error('ai_enabled', 'Validate the saved API key before enabling AI.')
         if cleaned.get('ai_enabled') and (not cleaned.get('ai_model') or not cleaned.get('monthly_budget_usd') or not cleaned.get('daily_request_limit')):
-            raise forms.ValidationError('Choose an allowed model and positive cost and request limits before enabling AI.')
+            raise forms.ValidationError('Choose a model and positive cost and request limits before enabling AI.')
+        if cleaned.get('ai_enabled') and cleaned['ai_model'] not in allowed_models(self.instance):
+            self.add_error('ai_model', 'Add pricing for this model in OpenAI model allowlist and pricing before enabling AI.')
         return cleaned
 
 

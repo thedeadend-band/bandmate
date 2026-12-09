@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from bandmate.credential_vault import unseal
 from calendar_integrations.services.google import http_json, ProviderError
-from booking.models import BookingOpenAICredential, BookingGmailConnection, BookingSettings
+from booking.models import BookingOpenAICredential, BookingGmailConnection
 from booking.permissions import booking_role, can_manage_connections
 from booking.models import BookingJob
 
@@ -67,11 +67,13 @@ def test_openai(job):
     except ProviderError as exc:
         raise ProviderError('openai_http_' + str(exc.status) if exc.status else 'openai_transport', exc.status) from None
     rows = data.get('data')
-    if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in rows):
+    if not isinstance(rows, list):
         raise ProviderError('invalid_model_response')
-    from .budgets import allowed_models
-    models = allowed_models(BookingSettings.objects.get(group=job.group))
-    return sorted({row['id'] for row in rows if row['id'] in models})
+    models = sorted({row['id'] for row in rows
+        if isinstance(row, dict) and isinstance(row.get('id'), str) and row['id']})
+    if not models:
+        raise ProviderError('no_openai_models')
+    return models
 
 
 def exchange_gmail_code(connection, code, verifier):
