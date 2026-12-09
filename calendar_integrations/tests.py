@@ -69,12 +69,12 @@ class CalendarFoundationTests(TestCase):
     def test_write_policy_matrix_including_staff_booking_only_and_ics(self):
         for user in [self.manager, self.editor, self.member, self.staff, self.booker]:
             for source in [self.local, self.google, self.readonly, self.other, self.other_google, self.ics]:
-                expected = user in [self.manager, self.editor] and source in [self.local, self.google]
+                expected = user in [self.manager, self.editor, self.staff] and source in [self.local, self.google]
                 with self.subTest(user=user.username, source=source):
                     self.assertEqual(source_write_allowed(user, self.a, source), expected)
 
     def test_sources_and_roles_are_manager_only(self):
-        for user in [self.editor, self.member, self.staff, self.booker]:
+        for user in [self.editor, self.member, self.booker]:
             self.login(user)
             for route in ['sources', 'roles']:
                 with self.subTest(user=user.username, route=route):

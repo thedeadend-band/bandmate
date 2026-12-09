@@ -51,8 +51,8 @@ def process_operation(op, client=None):
             if publication.group_id != op.group_id or not publication.linked:
                 raise Http404
             if publication.gig_id:
-                from player.group_permissions import member_of
-                if publication.gig.group_id != op.group_id or not member_of(op.actor, op.group):
+                from player.group_permissions import can_access_band
+                if publication.gig.group_id != op.group_id or not can_access_band(op.actor, op.group):
                     raise Http404
                 return
             require_booking(op.actor, op.group, EDIT_ROLES)

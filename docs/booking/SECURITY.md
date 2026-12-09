@@ -2,8 +2,9 @@
 
 Implemented and tested locally:
 
-- Group-scoped reads and mutations; posted tenant IDs ignored; staff has no private
-  data shortcut. Independent Booking and Calendar roles follow membership/activity.
+- Reads and mutations are scoped to the selected group, and posted tenant IDs are
+  ignored. Site admins can manage any selected group without joining it. Other
+  users need active membership and the relevant feature permissions.
 - CSRF and POST mutations; fresh role/feature/source checks; escaped templates and
   allowlisted form fields. Secret input uses a non-redisplaying password widget.
 - Authenticated Fernet encryption bound to Group and purpose, with an out-of-Git,

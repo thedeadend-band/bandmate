@@ -1,11 +1,11 @@
 from zoneinfo import ZoneInfo
 from django.urls import reverse
-from player.group_permissions import member_of
+from player.group_permissions import can_access_band
 from .models import BandmateLocalCalendar, ConnectedCalendar, LocalEvent, GoogleEvent
 
 
 def calendar_data(user, group, start, end):
-    if not member_of(user, group):
+    if not can_access_band(user, group):
         return [], []
     sources, events = [], []
     for kind, calendars, model in [

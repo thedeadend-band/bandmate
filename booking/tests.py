@@ -52,14 +52,14 @@ class BookingFoundationTests(TestCase):
                                (self.editor, [200, 200, 200]),
                                (self.viewer, [200, 200, 200]),
                                (self.member, [200, 200, 200]),
-                               (self.staff, [404, 404, 404])]:
+                               (self.staff, [200, 200, 200])]:
             self.login(user)
             for route, status in zip(['overview', 'settings', 'preferences'], expected):
                 with self.subTest(user=user.username, route=route):
                     self.assertEqual(self.client.get(reverse('booking:' + route)).status_code, status)
 
     def test_sidebar_matches_role_and_toggle(self):
-        for user, visible in [(self.manager, True), (self.member, True), (self.staff, False)]:
+        for user, visible in [(self.manager, True), (self.member, True), (self.staff, True)]:
             self.login(user)
             response = self.client.get(reverse('calendar'))
             self.assertEqual(reverse('booking:overview') in response.content.decode(), visible)
@@ -129,7 +129,7 @@ class BookingFoundationTests(TestCase):
             action='membership.removed', target=f'user:{self.manager.pk}', actor=self.staff).exists())
 
 
-    def test_staff_bootstrap_requires_member_and_does_not_grant_staff_access(self):
+    def test_calendar_manager_assignment_requires_membership_but_site_admin_access_does_not(self):
         self.login(self.staff, self.b)
         BookingMembershipRole.objects.filter(membership=self.other_membership).delete()
         url = reverse('admin_group_features', args=[self.b.pk])
@@ -141,7 +141,8 @@ class BookingFoundationTests(TestCase):
                                          'calendar_manager': self.other_membership.pk})
         self.assertEqual(response.status_code, 302)
         self.assertTrue(BookingSettings.objects.get(group=self.b).enabled)
-        self.assertEqual(self.client.get(reverse('booking:overview')).status_code, 404)
+        self.assertEqual(self.client.get(reverse('booking:overview')).status_code, 200)
+        self.assertFalse(GroupMembership.objects.filter(group=self.b, user=self.staff).exists())
         self.assertEqual(GroupCalendarRole.objects.get(membership=self.other_membership).role, 'calendar_manager')
         self.assertEqual(GroupAccessAudit.objects.filter(group=self.b).count(), 2)
 

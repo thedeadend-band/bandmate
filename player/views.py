@@ -1458,7 +1458,7 @@ def calendar_view(request):
     from booking.presentation import milestones
     from calendar_integrations.models import CalendarWriteOperation, GroupCalendarRole
     from calendar_integrations.presentation import calendar_data
-    from .group_permissions import member_of, role_for
+    from .group_permissions import can_access_band, role_for
 
     now = timezone.now()
     range_start = now - timedelta(days=90)
@@ -1467,7 +1467,7 @@ def calendar_view(request):
         request.user, request.active_group, range_start, range_end)
     booking_sources, booking_events = milestones(request.user, request.active_group, range_start, range_end)
     recent_changes = CalendarWriteOperation.objects.filter(
-        group=request.active_group).order_by('-created_at')[:10] if member_of(request.user, request.active_group) else []
+        group=request.active_group).order_by('-created_at')[:10] if can_access_band(request.user, request.active_group) else []
     return render(request, 'player/calendar.html', {
         'recent_calendar_changes': recent_changes,
         'calendar_sources': source_data + booking_sources,

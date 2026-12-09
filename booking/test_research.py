@@ -212,6 +212,8 @@ class ResearchTests(TestCase):
         self.assertEqual(self.client.get(response.url).status_code, 200)
         self.assertEqual(self.client.post(reverse('booking:record_new', args=['opportunities']), self.opportunity_data()).status_code, 302)
         self.login(self.staff)
+        self.assertEqual(self.client.get(response.url).status_code, 200)
+        self.login(self.staff, group=self.b)
         self.assertEqual(self.client.get(response.url).status_code, 404)
 
     def test_cross_band_foreign_key_and_detail_ids_rejected(self):

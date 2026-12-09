@@ -6,7 +6,7 @@ from django.core.exceptions import ValidationError
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods
-from player.group_permissions import member_of
+from player.group_permissions import can_access_band
 from .models import BandmateLocalCalendar, ConnectedCalendar, LocalEvent, GoogleEvent, CalendarWriteOperation, CalendarMutationAudit
 from .forms import EventForm
 from .permissions import source_write_allowed, require_source_write
@@ -27,7 +27,7 @@ def audit_denials(view):
 
 
 def require_member(request):
-    if not member_of(request.user, request.active_group):
+    if not can_access_band(request.user, request.active_group):
         raise Http404
 
 

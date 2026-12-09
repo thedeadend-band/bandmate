@@ -980,13 +980,13 @@ class CalendarSourcePermissionsTests(TestCase):
         self.assertEqual(self.client.post(legacy_url, {'calendar_url': 'https://example.com/rehearsals.ics'}).status_code, 405)
         self.assertFalse(CalendarSource.objects.filter(group=self.group).exists())
 
-    def test_admin_without_membership_cannot_manage_calendar_sources(self):
+    def test_admin_without_membership_can_manage_calendar_sources(self):
         self.client.force_login(self.admin)
         self.select_group(self.client, self.group)
 
-        response = self.client.get(reverse('calendar_sources'))
-
-        self.assertEqual(response.status_code, 404)
+        self.assertRedirects(self.client.get(reverse('calendar_sources')),
+            reverse('calendar_integrations:sources'))
+        self.assertFalse(GroupMembership.objects.filter(group=self.group, user=self.admin).exists())
 
     def test_site_wide_settings_lists_groups_and_links_back(self):
         other = Group.objects.create(name='Another band')

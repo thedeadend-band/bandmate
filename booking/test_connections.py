@@ -19,7 +19,7 @@ from django.urls import reverse
 from django.utils import timezone
 from bandmate.credential_vault import seal, unseal, VaultUnavailable
 from bandmate.log_filters import OAuthQueryRedactor
-from calendar_integrations.models import CalendarGoogleAccount, GroupCalendarRole
+from calendar_integrations.models import CalendarGoogleAccount
 from calendar_integrations.services.google import ProviderError
 from player.models import Group, GroupMembership
 from .models import (BookingSettings, BookingMembershipRole, BookingOpenAICredential,
@@ -132,10 +132,9 @@ class BookingConnectionTests(TestCase):
 
     def test_connections_role_gate_toggle_and_csrf(self):
         routes = ['booking:connections', 'booking:remove_key', 'booking:gmail_connect', 'booking:gmail_disconnect']
-        for user in [self.viewer, self.staff]:
-            self.login(user)
-            for route in routes:
-                self.assertEqual(self.client.post(reverse(route)).status_code, 404)
+        self.login(self.viewer)
+        for route in routes:
+            self.assertEqual(self.client.post(reverse(route)).status_code, 404)
         self.login()
         BookingSettings.objects.filter(group=self.a).update(enabled=False)
         for route in routes + ['booking:usage']:
@@ -148,6 +147,31 @@ class BookingConnectionTests(TestCase):
         session['active_group_id'] = self.a.pk
         session.save()
         self.assertEqual(client.post(reverse('booking:remove_key')).status_code, 403)
+
+    def test_site_admin_can_enable_openai_without_band_membership(self):
+        self.login(self.staff)
+        self.assertFalse(GroupMembership.objects.filter(user=self.staff).exists())
+        self.assertContains(self.client.get(reverse('admin_home')), 'Add OpenAI API key')
+        self.assertEqual(self.client.get(reverse('booking:overview')).status_code, 200)
+
+        settings = reverse('booking:connections')
+        secret = 'sk-example-admin-key-1234567890'
+        self.assertEqual(self.client.post(settings, {'action': 'key', 'api_key': secret}).status_code, 302)
+        check = self.client.post(reverse('booking:test_connection', args=['openai']),
+            {'operation_key': uuid.uuid4()}, HTTP_ACCEPT='application/json').json()
+        with patch('booking.services.connections.http_json', return_value={'data': [{'id': 'test-model'}]}) as http:
+            process_batch(openai_only=True)
+        http.assert_called_once()
+        self.assertTrue(self.client.get(check['url']).json()['key_validated'])
+        self.assertEqual(self.client.post(settings, {'action': 'policy', 'ai_enabled': 'on',
+            'ai_model': 'test-model', 'monthly_budget_usd': 1, 'daily_request_limit': 2,
+            'max_output_tokens': 1000}).status_code, 302)
+        self.assertTrue(BookingSettings.objects.get(group=self.a).ai_enabled)
+        self.assertFalse(BookingOpenAICredential.objects.filter(group=self.b).exists())
+
+        BookingSettings.objects.filter(group=self.a).update(enabled=False)
+        self.assertNotContains(self.client.get(reverse('admin_home')), 'Add OpenAI API key')
+        self.assertEqual(self.client.get(settings).status_code, 404)
 
     def test_policy_allowlist_positive_limits_and_tenant_fields(self):
         unvalidated = self.client.post(reverse('booking:connections'), {'action': 'policy', 'ai_enabled': 'on'})
@@ -273,9 +297,7 @@ class BookingConnectionTests(TestCase):
     def test_gmail_suggests_only_the_active_bands_google_calendar_account(self):
         CalendarGoogleAccount.objects.create(group=self.a, email='calendar@example.com', is_connected=True)
         CalendarGoogleAccount.objects.create(group=self.b, email='other@example.com', is_connected=True)
-        self.assertNotIn('login_hint', self.oauth())
-        membership = GroupMembership.objects.get(group=self.a, user=self.manager)
-        GroupCalendarRole.objects.create(membership=membership, role=GroupCalendarRole.Role.MANAGER)
+        self.login(self.staff)
         params = self.oauth()
         self.assertEqual(params['login_hint'], ['calendar@example.com'])
         self.assertEqual(params['scope'], [GMAIL_READ_SCOPE])

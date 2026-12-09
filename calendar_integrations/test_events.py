@@ -85,10 +85,12 @@ class LocalEventTests(TestCase):
     def test_source_role_and_cross_band_tampering(self):
         data = self.payload(target=f'local:{self.other_calendar.pk}')
         self.assertEqual(self.client.post(reverse('calendar_events:create'), data).status_code, 404)
-        for user in [self.viewer, self.staff]:
-            self.login(user)
-            self.assertEqual(self.client.post(reverse('calendar_events:create'), self.payload()).status_code, 404)
-            self.assertEqual(self.client.post(reverse('calendar_events:edit', args=['local', self.event.pk]), self.payload(version='1')).status_code, 404)
+        self.login(self.viewer)
+        self.assertEqual(self.client.post(reverse('calendar_events:create'), self.payload()).status_code, 404)
+        self.assertEqual(self.client.post(reverse('calendar_events:edit', args=['local', self.event.pk]), self.payload(version='1')).status_code, 404)
+        self.login(self.staff)
+        self.assertEqual(self.client.post(reverse('calendar_events:create'), data).status_code, 404)
+        self.assertEqual(self.client.post(reverse('calendar_events:create'), self.payload()).status_code, 302)
         self.login(self.manager)
         BandmateLocalCalendar.objects.filter(pk=self.calendar.pk).update(write_enabled=False)
         self.assertEqual(self.client.post(reverse('calendar_events:edit', args=['local', self.event.pk]), self.payload(version='1')).status_code, 404)

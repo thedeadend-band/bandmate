@@ -87,7 +87,7 @@ class GigPreparationTests(TestCase):
     def test_role_matrix(self):
         for user, read_status, edit_status, manager_status in [(self.manager, 200, 200, 200),
                 (self.editor, 200, 200, 200), (self.viewer, 200, 200, 200),
-                (self.member, 200, 200, 200), (self.staff, 404, 404, 404)]:
+                (self.member, 200, 200, 200), (self.staff, 200, 200, 200)]:
             self.login(user)
             with self.subTest(user=user.username):
                 self.assertEqual(self.client.get(reverse('gig_list')).status_code, read_status)
@@ -325,10 +325,10 @@ class GigPreparationTests(TestCase):
         link.linked = False; link.save()
         self.assertNotContains(self.client.get(url), gig_url)
 
-    def test_rehearsal_overlays_are_hidden_from_non_booking_members(self):
+    def test_rehearsal_overlays_are_visible_to_site_admins_and_band_scoped(self):
         self.rehearsal()
         start, end = datetime(2027, 7, 1, tzinfo=timezone.utc), datetime(2027, 8, 1, tzinfo=timezone.utc)
-        self.assertEqual(milestones(self.staff, self.a, start, end), ([], []))
+        self.assertTrue(any('rehearsal' in e['id'] for e in milestones(self.staff, self.a, start, end)[1]))
         self.assertFalse(any('rehearsal' in e['id'] for e in milestones(self.manager, self.b, start, end)[1]))
         BookingSuppression.objects.create(group=self.a, kind='identity', value=str(self.gig.identity), reason='Blocked')
         self.assertFalse(any('rehearsal' in e['id'] for e in self.overlay()))

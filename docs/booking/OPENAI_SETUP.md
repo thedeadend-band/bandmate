@@ -1,6 +1,7 @@
 # Per-band OpenAI setup
 
-A band admin opens **Settings → OpenAI** and pastes the key. The saved key is
+A site admin selects a band with Booking enabled, opens **Settings → OpenAI**,
+and pastes the key. The saved key is
 encrypted; subsequent pages show only a short hash fingerprint. Replacement bumps
 its generation and invalidates queued checks and prior model-test results. Removing
 the key also disables AI. BandMate never substitutes another band's or an environment

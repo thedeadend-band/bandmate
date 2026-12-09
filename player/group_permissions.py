@@ -1,5 +1,6 @@
-"""Shared, fresh membership checks. Site staff never bypass band roles."""
+"""Band access and role checks for members and site administrators."""
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import Http404
@@ -13,9 +14,20 @@ def member_of(user, group):
                 GroupMembership.objects.filter(group=group, user=user, user__is_active=True).exists())
 
 
+def is_site_admin(user):
+    return bool(user.is_authenticated and user.is_active and user.is_staff
+                and get_user_model().objects.filter(pk=user.pk, is_active=True, is_staff=True).exists())
+
+
+def can_access_band(user, group):
+    return bool(group and (is_site_admin(user) or member_of(user, group)))
+
+
 def role_for(model, user, group):
     if not user.is_authenticated or not user.is_active or not group:
         return None
+    if is_site_admin(user):
+        return model.Role.MANAGER
     return model.objects.filter(membership__group=group, membership__user=user, membership__user__is_active=True
                                 ).values_list('role', flat=True).first()
 

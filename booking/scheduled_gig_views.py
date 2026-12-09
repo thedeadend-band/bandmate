@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from player.group_permissions import audit, member_of
+from player.group_permissions import audit, can_access_band
 from .gig_forms import GigCalendarForm, GigForm
 from .models import BookingContactLocation, BookingGig, BookingOpportunity
 from .permissions import booking_role, require_booking
@@ -17,7 +17,7 @@ from .services.records import lock_band
 
 
 def band(request):
-    if not member_of(request.user, request.active_group):
+    if not can_access_band(request.user, request.active_group):
         raise Http404
     return request.active_group
 
