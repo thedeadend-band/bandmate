@@ -1,6 +1,7 @@
 import hashlib
 import uuid
 from datetime import timedelta
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
@@ -20,6 +21,7 @@ from .models import (BookingSettings, BookingOpenAICredential, BookingGmailConne
 from .permissions import require_booking, can_manage_connections
 from .services.jobs import enqueue, openai_active_checks
 from .services.records import lock_band
+from .services import openai_pricing
 
 
 def manager(request):
@@ -151,10 +153,38 @@ def save_ai_policy(request):
     if not form.is_valid():
         return form
     fields = form.Meta.fields if form.cleaned_data['ai_enabled'] else ('ai_enabled',)
-    BookingSettings.objects.filter(pk=config.pk).update(**{field: form.cleaned_data[field] for field in fields})
+    changes = {field: form.cleaned_data[field] for field in fields}
+    if form.imported_pricing is not None:
+        prices = config.ai_model_pricing
+        if prices is None:
+            prices = {model: settings.BOOKING_AI_PRICING[model] for model in settings.BOOKING_OPENAI_MODELS
+                if model in settings.BOOKING_AI_PRICING}
+        changes['ai_model_pricing'] = {**prices, changes['ai_model']: form.imported_pricing}
+    BookingSettings.objects.filter(pk=config.pk).update(**changes)
     audit(group, request.user, 'booking.ai_policy.updated')
     messages.success(request, 'AI settings saved.', extra_tags='booking-ai')
     return None
+
+
+@login_required
+@require_GET
+def model_pricing(request):
+    manager(request)
+    group = request.active_group
+    model = request.GET.get('model', '')
+    credential = get_object_or_404(BookingOpenAICredential, group=group, test_status='succeeded')
+    if not credential.key_ciphertext or model not in credential.available_models:
+        raise Http404
+    config = BookingSettings.objects.get(group=group)
+    rates = openai_pricing.saved_pricing(config, model)
+    quote = ''
+    if rates is None:
+        rates = openai_pricing.catalog().get(model)
+        if rates:
+            quote = openai_pricing.signed_quote(group.pk, model, rates)
+    response = JsonResponse({'rates': rates, 'quote': quote})
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 def save_provider_credentials(group, actor, provider, credential, form):

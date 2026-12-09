@@ -48,7 +48,9 @@ class OpenAIKeyForm(forms.Form):
 
 
 class AIPolicyForm(forms.ModelForm):
-    ai_model = forms.ChoiceField(required=False, label='Model')
+    ai_model = forms.ChoiceField(required=False, label='Model',
+        widget=forms.Select(attrs={'aria-describedby': 'booking-model-rate'}))
+    pricing_quote = forms.CharField(required=False, max_length=1024, widget=forms.HiddenInput)
 
     class Meta:
         model = BookingSettings
@@ -57,6 +59,7 @@ class AIPolicyForm(forms.ModelForm):
 
     def __init__(self, *args, credential=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.imported_pricing = None
         self.key_validated = bool(credential and credential.key_ciphertext and credential.test_status == 'succeeded')
         models = credential.available_models if self.key_validated else []
         self.fields['ai_model'].choices = [('', 'Choose a model')] + [(model, model) for model in models]
@@ -73,22 +76,25 @@ class AIPolicyForm(forms.ModelForm):
                 field.widget.attrs['class'] = 'form-input'
 
     def clean(self):
-        from calendar_integrations.services.google import ProviderError
-        from .services.budgets import allowed_models
-        from .services.extraction import pricing
+        from .services.openai_pricing import quoted_pricing, saved_pricing
         cleaned = super().clean()
-        if cleaned.get('ai_enabled') and not self.key_validated:
+        if not cleaned.get('ai_enabled'):
+            return cleaned
+        if not self.key_validated:
             self.add_error('ai_enabled', 'Validate the saved API key before enabling AI.')
-        if cleaned.get('ai_enabled') and (not cleaned.get('ai_model') or not cleaned.get('monthly_budget_usd') or not cleaned.get('daily_request_limit')):
-            raise forms.ValidationError('Choose a model and positive cost and request limits before enabling AI.')
-        if cleaned.get('ai_enabled'):
-            model = cleaned['ai_model']
-            try:
-                if model not in allowed_models(self.instance):
-                    raise ProviderError('ai_pricing_unavailable')
-                pricing(self.instance, model=model)
-            except ProviderError:
-                self.add_error('ai_model', 'Add pricing for this model in OpenAI model allowlist and pricing before enabling AI.')
+            return cleaned
+
+        if cleaned.get('monthly_budget_usd') == 0:
+            self.add_error('monthly_budget_usd', 'Enter a monthly budget greater than $0.')
+        if cleaned.get('daily_request_limit') == 0:
+            self.add_error('daily_request_limit', 'Enter a daily request limit of at least 1.')
+        model = cleaned.get('ai_model')
+        if model == '':
+            self.add_error('ai_model', 'Choose an OpenAI model.')
+        elif model and not saved_pricing(self.instance, model):
+            self.imported_pricing = quoted_pricing(self.instance.group_id, model, cleaned.get('pricing_quote', ''))
+            if self.imported_pricing is None:
+                self.add_error('ai_model', 'Select the model again to load its rates, or add pricing for this model manually.')
         return cleaned
 
 

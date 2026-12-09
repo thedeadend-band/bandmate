@@ -29,29 +29,41 @@
 <h3 class="settings-subheading">AI limits</h3>
 <p>AI starts disabled. Zero limits block inference. Daily and monthly limits use UTC. Candidate extraction requires configured model pricing and a separate approval for the excerpt and estimated cost. A key test does not enable AI.</p>
 <p data-ai-hint{% if policy_form.key_validated and credential.available_models %} hidden{% endif %}>{% if not policy_form.key_validated %}Save and validate an API key to enable AI and edit its limits.{% elif not credential.available_models %}Run Test key connection to load models available to this key.{% endif %}</p>
-<form id="booking-ai-policy" method="post" action="{% url 'admin_home' %}#booking-ai-policy" class="wiz-form" data-ai-policy>
-  {% csrf_token %}<input type="hidden" name="action" value="policy">
+<form id="booking-ai-policy" method="post" action="{% url 'admin_home' %}#booking-ai-policy" class="wiz-form" data-ai-policy data-pricing-url="{% url 'booking:model_pricing' %}">
+  {% csrf_token %}<input type="hidden" name="action" value="policy">{{ policy_form.pricing_quote }}
   {% for message in messages %}{% if 'booking-ai' in message.tags %}<p class="alert alert-success" role="status">{{ message }}</p>{% endif %}{% endfor %}
-  {% if policy_form.errors %}<p class="error-message" role="alert">AI settings were not saved. Review the fields below.</p>{% endif %}
+  {% if policy_form.errors %}
+  <div class="error-message" role="alert">
+    <p>AI settings were not saved.</p>
+    <ul>
+      {% for error in policy_form.non_field_errors %}<li>{{ error }}</li>{% endfor %}
+      {% for field in policy_form %}
+        {% for error in field.errors %}<li>{% if not field.is_hidden %}<a href="#{{ field.id_for_label }}">{{ field.label }}</a> — {% endif %}{{ error }}</li>{% endfor %}
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
   <div class="form-group">
     <label class="checkbox-label" for="{{ policy_form.ai_enabled.id_for_label }}">{{ policy_form.ai_enabled }} Enable AI</label>
     {{ policy_form.ai_enabled.errors }}{{ policy_form.non_field_errors }}
   </div>
   <fieldset class="booking-ai-fields" data-key-valid="{{ policy_form.key_validated|yesno:'true,false' }}"{% if not policy_form.key_validated or not policy_form.ai_enabled.value %} disabled{% endif %}>
     <legend>Model and limits</legend>
-    {% for field in policy_form %}{% if field.name != 'ai_enabled' %}
-    <div class="form-group">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>
+    {% for field in policy_form.visible_fields %}{% if field.name != 'ai_enabled' %}
+    <div class="form-group">{{ field.label_tag }}{{ field }}{% if field.name == 'ai_model' %}
+      <p id="booking-model-rate" class="form-hint" role="status" data-model-rate hidden></p>
+    {% endif %}{{ field.errors }}</div>
     {% endif %}{% endfor %}
   </fieldset>
   <button class="btn btn-add" type="submit">Save AI settings</button>
 </form>
-{% load static %}<script defer src="{% static 'booking/ai_policy.js' %}"></script>
+{% load static %}<script defer src="{% static 'booking/ai_policy.js' %}?v=2"></script>
 <p><a href="{% url 'booking:usage' %}">View usage and estimates</a></p>
 <h3 id="booking-model-pricing" class="settings-subheading">OpenAI model allowlist and pricing</h3>
 <form method="post" action="{% url 'admin_home' %}#booking-model-pricing" class="wiz-form">
   {% csrf_token %}<input type="hidden" name="action" value="model_pricing">
   {% include "player/feature_form_fields.html" with form=pricing_form %}
-  <p>Test the saved key to load the model list. To use a model for AI jobs, configure its pricing here.</p>
+  <p>BandMate looks up standard rates when you select a model. Enter rates here for models with unpublished pricing or to override the published rates.</p>
   <button class="btn btn-add" type="submit">Save model pricing</button>
 </form>
 <h3 class="settings-subheading">Recent connection checks</h3>

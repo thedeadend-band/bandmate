@@ -195,7 +195,11 @@ class BookingConnectionTests(TestCase):
         self.assertContains(response, 'Select a valid choice')
         response = self.client.post(reverse('admin_home'), {'action': 'policy', 'ai_enabled': 'on',
             'ai_model': 'test-model', 'monthly_budget_usd': 0, 'daily_request_limit': 2, 'max_output_tokens': 1000})
-        self.assertContains(response, 'positive cost and request limits')
+        self.assertContains(response, 'Enter a monthly budget greater than $0.')
+        response = self.client.post(reverse('admin_home'), {'action': 'policy', 'ai_enabled': 'on',
+            'ai_model': 'test-model', 'monthly_budget_usd': 1, 'daily_request_limit': 0, 'max_output_tokens': 1000})
+        self.assertContains(response, 'Enter a daily request limit of at least 1.')
+        self.assertContains(response, '<a href="#id_daily_request_limit">Daily request limit (UTC)</a>', html=True)
         self.client.post(reverse('admin_home'), {'action': 'policy', 'group': self.b.pk, 'enabled': '', 'ai_enabled': 'on',
             'ai_model': 'test-model', 'monthly_budget_usd': '2.5', 'daily_request_limit': 5, 'max_output_tokens': 1000})
         self.assertTrue(BookingSettings.objects.get(group=self.a).enabled)
@@ -476,12 +480,53 @@ class BookingConnectionTests(TestCase):
         invalid = self.client.post(settings_url, policy)
         self.assertTemplateUsed(invalid, 'player/admin_home.html')
         self.assertContains(invalid, 'AI settings were not saved.')
-        self.assertContains(invalid, 'Add pricing for this model')
+        self.assertContains(invalid, 'add pricing for this model manually')
         self.assertFalse(BookingSettings.objects.get(group=self.a).ai_enabled)
         self.assertEqual(self.client.post(settings_url, {'action': 'model_pricing',
             'models': 'new-model, 1.25, 2, current-prices'}).status_code, 302)
         self.assertEqual(self.client.post(settings_url, policy).status_code, 302)
         self.assertTrue(BookingSettings.objects.get(group=self.a).ai_enabled)
+
+    @override_settings(BOOKING_OPENAI_MODELS=(), BOOKING_AI_PRICING={})
+    def test_model_pricing_preview_can_enable_ai_without_manual_rates(self):
+        from .services.openai_pricing import parse_catalog
+
+        credential = self.credential()
+        credential.available_models = ['gpt-5.4-nano', 'gpt-6-luna']
+        credential.save(update_fields=['available_models'])
+        rates = parse_catalog('''### Standard pricing data
+| Model | Short context input | Short context output | Long context input | Long context output |
+| gpt-6-luna | $0.10 | $0.50 | $0.20 | $0.75 |
+| Model | Input | Output | Cached input |
+| gpt-5.4-nano | $0.20 | $1.25 | $0.02 |
+### Batch pricing data
+| Model | Input | Output | Cached input |
+| gpt-5.4-nano | $0.10 | $0.625 | $0.01 |
+''', 'openai-standard-test')
+        url = reverse('booking:model_pricing')
+        settings_url = reverse('admin_home')
+        with patch('booking.services.openai_pricing.catalog', return_value=rates) as catalog:
+            self.assertEqual(self.client.get(url, {'model': 'test-model'}).status_code, 404)
+            catalog.assert_not_called()
+            response = self.client.get(url, {'model': 'gpt-5.4-nano'})
+            self.assertEqual(response['Cache-Control'], 'no-store')
+            quote = response.json()
+            self.assertEqual(quote['rates'], {'input': '0.20', 'output': '1.25', 'version': 'openai-standard-test'})
+            self.assertEqual(rates['gpt-6-luna']['output'], '0.50')
+
+        self.assertIsNone(BookingSettings.objects.get(group=self.a).ai_model_pricing)
+        policy = {'action': 'policy', 'ai_enabled': 'on', 'monthly_budget_usd': 1,
+            'daily_request_limit': 2, 'max_output_tokens': 1000, 'pricing_quote': quote['quote']}
+        invalid = self.client.post(settings_url, dict(policy, ai_model='gpt-6-luna'))
+        self.assertContains(invalid, 'add pricing for this model manually')
+        self.assertEqual(self.client.post(settings_url, dict(policy, ai_model='gpt-5.4-nano')).status_code, 302)
+        config = BookingSettings.objects.get(group=self.a)
+        self.assertTrue(config.ai_enabled)
+        self.assertEqual(config.ai_model_pricing, {'gpt-5.4-nano': quote['rates']})
+        with patch('booking.services.openai_pricing.catalog') as catalog:
+            self.assertEqual(self.client.get(url, {'model': 'gpt-5.4-nano'}).json(),
+                {'rates': quote['rates'], 'quote': ''})
+            catalog.assert_not_called()
 
     def test_openai_check_reports_empty_model_list(self):
         job = self.job(self.credential())

@@ -45,6 +45,7 @@ urlpatterns = [
     path('connections/', connection_views.connections, name='connections'),
     path('connections/openai/tests/<int:job_id>/', connection_views.openai_check_status, name='openai_check_status'),
     path('connections/openai/remove/', connection_views.remove_key, name='remove_key'),
+    path('connections/openai/model-pricing/', connection_views.model_pricing, name='model_pricing'),
     path('connections/<str:provider>/test/', connection_views.test_connection, name='test_connection'),
     path('usage/', connection_views.usage, name='usage'),
     path('usage/export/', connection_views.usage_export, name='usage_export'),

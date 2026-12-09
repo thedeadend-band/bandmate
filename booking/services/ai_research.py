@@ -131,7 +131,7 @@ def public_hints(group):
     return hints
 
 
-def ai_policy(group, kind):
+def ai_policy(group, kind, *, approved_output_limit=None):
     config = BookingSettings.objects.get(group=group)
     if not config.ai_enabled:
         raise ProviderError('ai_disabled')
@@ -141,7 +141,12 @@ def ai_policy(group, kind):
         raise ProviderError(str(exc)) from None
     rates = pricing(config)
     input_cap = min(8192, settings.BOOKING_AI_MAX_INPUT_TOKENS)
-    output_cap = min(4096, config.max_output_tokens)
+    if kind == 'ai_gmail':
+        output_cap = config.max_output_tokens
+        if approved_output_limit is not None:
+            output_cap = min(output_cap, approved_output_limit)
+    else:
+        output_cap = min(4096, config.max_output_tokens)
     if input_cap <= 0 or output_cap < 16:
         raise ProviderError('ai_token_limit')
     web_calls = 0 if kind in ('ai_gmail', 'ai_url') else SEARCH_CALLS
@@ -172,6 +177,8 @@ def search_scope(group, kind, *, url='', city_search=False, target=None):
         return {**policy, 'url': url}
     if kind == 'ai_gmail':
         connection = gmail_connection(group)
+        if Decimal(policy['maximum_usd']) > config.monthly_budget_usd:
+            raise ProviderError('search_budget_too_low')
         return {**policy, 'gmail_generation': connection.generation, 'mailbox': connection.mailbox,
             'query': f'{MAIL_QUERY} before:{int(timezone.now().timestamp())}', 'retention_days': MAIL_RETENTION_DAYS}
     if not config.search_center.strip():
@@ -213,7 +220,8 @@ def center_coordinates(config):
 
 
 def validate_scope(group, kind, scope):
-    config, policy = ai_policy(group, kind)
+    # Existing Gmail runs retain the cap and cost their users approved.
+    config, policy = ai_policy(group, kind, approved_output_limit=scope.get('max_output_tokens'))
     if any(scope.get(field) != value for field, value in policy.items()):
         raise ProviderError('ai_scope_changed')
     if kind == 'ai_url':
@@ -286,7 +294,7 @@ def request_results(job, run, payload, request_key, *, result_limit=None):
         inputs, outputs = usage.get('input_tokens'), usage.get('output_tokens')
         if any(type(value) is not int or value < 0 for value in (inputs, outputs)):
             raise ProviderError('ai_usage_unknown')
-        items = response.get('output', [])
+        items = response.get('output') or []
         searches = [item for item in items if item.get('type') == 'web_search_call']
         actual = cost(scope['pricing'], inputs, outputs) + SEARCH_CALL_PRICE * len(searches)
         complete = response.get('status') == 'completed'
@@ -294,8 +302,14 @@ def request_results(job, run, payload, request_key, *, result_limit=None):
             pricing_version=scope['pricing']['version'], result='completed' if complete else 'incomplete')
         ledger.job, ledger.attempt, ledger.task_type = job, job.attempts, job.kind
         ledger.save(update_fields=['job', 'attempt', 'task_type'])
-        if not complete or outputs > scope['max_output_tokens'] or actual > reservation.authorized_usd:
-            raise ProviderError('ai_incomplete_or_over_limit')
+        if actual > reservation.authorized_usd:
+            raise ProviderError('ai_cost_exceeded')
+        details = response.get('incomplete_details')
+        reason = details.get('reason') if isinstance(details, dict) else None
+        if outputs > scope['max_output_tokens'] or (not complete and reason == 'max_output_tokens'):
+            raise ProviderError('ai_output_token_limit')
+        if not complete:
+            raise ProviderError('ai_content_filtered' if reason == 'content_filter' else 'ai_response_incomplete')
         parts = [part for item in items if item.get('type') == 'message'
             for part in item.get('content', []) if part.get('type') == 'output_text']
         sources = {valid_url(source.get('url', '')) for call in searches

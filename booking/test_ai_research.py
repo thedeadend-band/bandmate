@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from bandmate.credential_vault import seal
 from player.models import Group, GroupMembership
-from .models import (BookingAICycle, BookingAISchedule, BookingAIUsage, BookingArtistReference, BookingBudgetReservation, BookingCandidate, BookingContact,
+from .models import (BookingAICycle, BookingAISchedule, BookingAIUsage, BookingArtistReference, BookingBudgetReservation, BookingCandidate, BookingContact, BookingConversationReference,
     BookingContactLocation, BookingEvidence, BookingGmailConnection, BookingJob, BookingLocation, BookingOpenAICredential,
     BookingOpportunity, BookingResearchRun, BookingSettings)
 from .services.connections import GMAIL_READ_SCOPE
@@ -526,3 +526,50 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(candidate.status, 'purged')
         self.assertEqual(candidate.proposed, {})
         self.assertEqual(BookingLocation.objects.count(), 2)
+
+    def test_gmail_output_limit_keeps_completed_messages_and_reports_the_cause(self):
+        BookingGmailConnection.objects.create(group=self.group, is_connected=True, mailbox='band@example.com',
+            granted_scopes=[GMAIL_READ_SCOPE])
+        run = self.start('ai_gmail')
+        incomplete = {'status': 'incomplete', 'incomplete_details': {'reason': 'max_output_tokens'},
+            'usage': {'input_tokens': 200, 'output_tokens': self.config.max_output_tokens}}
+        with (patch('booking.services.ai_research.GmailReader') as reader,
+              patch('booking.services.ai_research.http_json', side_effect=[*self.response([], web=False),
+                  {'input_tokens': 200}, incomplete]) as http):
+            gmail = reader.return_value
+            gmail.messages.return_value = {'messages': [{'id': 'first'}, {'id': 'second'}]}
+            gmail.message_text.side_effect = lambda message_id: {
+                'id': message_id, 'internalDate': '1715900000000', 'snippet': 'Booking inquiry'}
+            for _ in range(3):
+                process_batch(review_ai=True)
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.last_error_code, run.processed), ('failed', 'ai_output_token_limit', 1))
+        self.assertEqual(list(BookingConversationReference.objects.filter(ai_analyzed=True).values_list('message_id', flat=True)), ['first'])
+        self.assertEqual(http.call_count, 4)
+        self.assertTrue(BookingAIUsage.objects.filter(job=run.job, result='ai_output_token_limit').exists())
+        self.assertContains(self.client.get(reverse('booking:research_run', args=[run.pk])),
+            'OpenAI reached this run’s output limit of 2048 tokens.')
+
+    def test_gmail_uses_the_configured_output_limit_for_new_runs(self):
+        from .services.ai_research import validate_scope, search_scope
+
+        BookingGmailConnection.objects.create(group=self.group, is_connected=True, mailbox='band@example.com',
+            granted_scopes=[GMAIL_READ_SCOPE])
+        previous = search_scope(self.group, 'ai_gmail')
+        self.config.max_output_tokens = 100000
+        self.config.save(update_fields=['max_output_tokens'])
+        validate_scope(self.group, 'ai_gmail', previous)
+        self.assertEqual(previous['max_output_tokens'], 2048)
+
+        run = self.start('ai_gmail')
+        self.assertEqual(run.scope['max_output_tokens'], 100000)
+        self.assertEqual(Decimal(run.scope['maximum_usd']), Decimal('0.208192'))
+        self.assertContains(self.client.get(reverse('booking:research_run', args=[run.pk])),
+            'Maximum output per email 100000 tokens.')
+        with (patch('booking.services.ai_research.GmailReader') as reader,
+              patch('booking.services.ai_research.http_json', side_effect=self.response([], web=False)) as http):
+            gmail = reader.return_value
+            gmail.messages.return_value = {'messages': [{'id': 'message'}]}
+            gmail.message_text.return_value = {'id': 'message', 'internalDate': '1715900000000'}
+            process_batch(review_ai=True)
+        self.assertEqual(http.call_args.kwargs['body']['max_output_tokens'], 100000)

@@ -1,16 +1,58 @@
 for (const form of document.querySelectorAll('[data-ai-policy]')) {
   const enabled = form.elements.ai_enabled;
   const fields = form.querySelector('fieldset');
+  const select = form.elements.ai_model;
+  const quote = form.elements.pricing_quote;
+  const rate = form.querySelector('[data-model-rate]');
+  const save = form.querySelector('button[type="submit"]');
+  let pricingRequest;
   let keyValid = fields.dataset.keyValid === 'true';
   function updateFields() {
     enabled.disabled = !keyValid;
     fields.disabled = !keyValid || !enabled.checked;
+    save.disabled = keyValid && enabled.checked && Boolean(pricingRequest);
   }
+  async function loadPricing() {
+    pricingRequest?.abort();
+    pricingRequest = null;
+    quote.value = '';
+    rate.hidden = !keyValid || !select.value;
+    if (rate.hidden) {
+      updateFields();
+      return;
+    }
+    const request = new AbortController();
+    pricingRequest = request;
+    updateFields();
+    rate.textContent = 'Looking up model pricing…';
+    const url = new URL(form.dataset.pricingUrl, document.baseURI);
+    url.searchParams.set('model', select.value);
+    try {
+      const response = await fetch(url, {signal: request.signal, cache: 'no-store'});
+      if (!response.ok) throw new Error('Pricing unavailable');
+      const data = await response.json();
+      if (pricingRequest !== request) return;
+      if (data.rates) {
+        const source = data.quote ? 'OpenAI standard pricing' : 'Saved pricing';
+        rate.textContent = `${source} · $${data.rates.input} input / $${data.rates.output} output per million tokens`;
+        quote.value = data.quote;
+      } else {
+        rate.textContent = 'Published rates are unavailable. You can enter them under OpenAI model allowlist and pricing.';
+      }
+    } catch {
+      if (pricingRequest === request) rate.textContent = 'Could not load pricing. Select the model again to retry.';
+    } finally {
+      if (pricingRequest === request) {
+        pricingRequest = null;
+        updateFields();
+      }
+    }
+  }
+  select.addEventListener('change', loadPricing);
   enabled.addEventListener('change', updateFields);
   document.addEventListener('booking:openai-checked', ({detail}) => {
     keyValid = detail.key_validated;
     document.querySelector('[data-integration-verified="openai"]').hidden = !keyValid;
-    const select = form.elements.ai_model;
     const current = select.value;
     select.replaceChildren(new Option('Choose a model', ''));
     for (const model of detail.models) select.add(new Option(model, model));
@@ -20,9 +62,9 @@ for (const form of document.querySelectorAll('[data-ai-policy]')) {
     hint.textContent = keyValid
       ? 'Run Test key connection to load models available to this key.'
       : 'Save and validate an API key to enable AI and edit its limits.';
-    updateFields();
+    loadPricing();
   });
-  updateFields();
+  loadPricing();
 }
 
 const check = document.querySelector('[data-openai-check]');

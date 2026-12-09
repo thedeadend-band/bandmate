@@ -188,6 +188,10 @@ def run_detail(request, run_id):
     run = get_object_or_404(BookingResearchRun, pk=run_id, group=request.active_group)
     result_count, total_cost, average = None, None, None
     result_type = RESULT_TYPES.get(run.kind, ('', ''))[0]
+    failed_output_tokens = None
+    if run.job_id and run.last_error_code == 'ai_incomplete_or_over_limit':
+        failed_output_tokens = BookingAIUsage.objects.filter(group=request.active_group, job_id=run.job_id,
+            result=run.last_error_code).order_by('-attempt').values_list('output_tokens', flat=True).first()
     if result_type and run.job_id:
         result_count = run.bookingcandidate_set.count()
         total_cost = BookingAIUsage.objects.filter(group=request.active_group, job_id=run.job_id).aggregate(
@@ -211,6 +215,7 @@ def run_detail(request, run_id):
             pass
     return render(request, 'booking/research_run.html', {'nav_active': 'booking', 'run': run,
         'result_count': result_count, 'total_cost': total_cost, 'cost_per_result': average, 'result_type': result_type,
+        'failed_output_tokens': failed_output_tokens,
         'is_manager': role == BookingMembershipRole.Role.MANAGER,
         'can_confirm': role == BookingMembershipRole.Role.MANAGER and run.actor_id == request.user.pk and run.status == 'preview',
         'ai_evidence': evidence, 'ai_search': run.kind in AI_RESEARCH_KINDS,

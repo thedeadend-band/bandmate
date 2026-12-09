@@ -2,6 +2,17 @@
 {% block title %}Research run – Booking{% endblock %}
 {% block content %}<div class="wiz-content feature-content">
 <h1 class="page-title">{{ run.get_kind_display }}</h1><p>Status: <strong>{{ run.status }}</strong>. {% if run.scope.cities %}Cities searched: {{ run.processed }} of {{ run.scope.cities|length }}.{% else %}Processed: {{ run.processed }}.{% endif %}{% if run.last_error_code %} {{ run.last_error_code }}{% endif %}</p>
+{% if run.last_error_code == 'ai_output_token_limit' %}
+<p role="status">OpenAI reached this run’s output limit of {{ run.scope.max_output_tokens }} tokens. Review Max output tokens in Settings before starting a new run.</p>
+{% elif run.last_error_code == 'ai_cost_exceeded' %}
+<p role="status">OpenAI reported usage above the approved estimate for a request. Review the model’s pricing and the run’s recorded usage before starting another run.</p>
+{% elif run.last_error_code == 'ai_content_filtered' %}
+<p role="status">OpenAI stopped processing this request because of its content filter.</p>
+{% elif run.last_error_code == 'ai_response_incomplete' %}
+<p role="status">OpenAI did not finish the response.</p>
+{% elif run.last_error_code == 'ai_incomplete_or_over_limit' and failed_output_tokens != None %}
+<p role="status">The failed request recorded {{ failed_output_tokens }} output tokens. This run allowed {{ run.scope.max_output_tokens }} output tokens per request.</p>
+{% endif %}
 {% if result_count != None %}<p>{{ result_count }} suggestions added to Review.{% if total_cost != None %} Recorded estimated cost ${{ total_cost }}.{% endif %}{% if cost_per_result != None %} Estimated cost per {{ result_type }} found ${{ cost_per_result }}.{% endif %}</p>{% endif %}
 {% if run.kind == 'gmail_import' %}<h2>Approved scope</h2><p>Dates: {{ run.scope.start_date }} – {{ run.scope.end_date }} (UTC, inclusive)<br>Keywords: {{ run.scope.keywords }}<br>Maximum new messages: {{ run.scope.max_messages }}<br>Snippet retention: {{ run.scope.retention_days }} days</p><p>Gmail search: <code>{{ run.scope.query }}</code></p><p>Only selected message headers, correspondent addresses, thread references and up to 1,000 characters of Gmail's snippet are stored. No full bodies, attachments or AI processing. Candidates require human review. A matching keyword does not prove booking relevance.</p>
 {% elif run.kind == 'geocode' %}<h2>OpenCage scope</h2><p>Place/address: {{ run.scope.query }}<br>Destination: {% if run.scope.venue_id %}{{ run.scope.venue_label|default:"Selected venue" }}{% else %}Band search center{% endif %}</p><p>Up to five matches enter review. Coordinates are saved only after a separate explicit selection. Operator provider quotas apply.</p>
@@ -10,6 +21,7 @@
 <h2>Search scope</h2>
 {% if run.kind == 'ai_gmail' %}
 <p>Analyze inbox and sent messages in {{ run.scope.mailbox }} up to the time this preview was created. OpenAI receives each message’s subject, correspondents and up to 12,000 characters of text, subject to the token limit. Attachments are excluded. BandMate retains short evidence and mailbox references for {{ run.scope.retention_days }} days. The run can pause until the daily budget resets.</p>
+<p>Maximum output per email {{ run.scope.max_output_tokens }} tokens.</p>
 {% elif run.kind == 'ai_url' %}
 <p>Public URL <strong>{{ run.scope.url }}</strong></p>
 <p>BandMate sends up to 12,000 characters of text and page evidence to OpenAI. Up to four suggestions enter Review.</p>
