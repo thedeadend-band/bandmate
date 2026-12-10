@@ -102,7 +102,7 @@ class ManualAIResearchTests(TestCase):
 
     def test_automation_requires_admin_and_runs_in_order_with_equal_caps(self):
         url = reverse('booking:jobs')
-        form = {'enabled': 'on', 'budget_usd': '0.45', 'interval_days': 7}
+        form = {'enabled': 'on', 'budget_usd': '0.95', 'interval_days': 7}
         self.assertEqual(self.client.post(url, form).status_code, 404)
         self.user.is_staff = True
         self.user.save(update_fields=['is_staff'])
@@ -164,7 +164,7 @@ class ManualAIResearchTests(TestCase):
         first = BookingLead.objects.create(group=self.group, text='First lead')
         second = BookingLead.objects.create(group=self.group, text='Second lead')
         schedule = BookingAISchedule.objects.create(group=self.group, actor=self.user, enabled=True,
-            budget_usd=Decimal('0.30'))
+            budget_usd=Decimal('0.65'))
         caps = []
         for kind in ('ai_leads', 'ai_peers', 'ai_locations', 'ai_opportunities'):
             self.assertEqual(enqueue_due(), 1)
@@ -205,7 +205,7 @@ class ManualAIResearchTests(TestCase):
         pacific = ZoneInfo('America/Los_Angeles')
         now = timezone.now().astimezone(pacific).replace(second=0, microsecond=0)
         future = now + timedelta(days=2)
-        form = {'enabled': 'on', 'budget_usd': '0.45', 'interval_days': 7,
+        form = {'enabled': 'on', 'budget_usd': '0.95', 'interval_days': 7,
             'browser_timezone': pacific.key, 'next_due': future.strftime('%Y-%m-%dT%H:%M')}
         self.assertRedirects(self.client.post(url, form), url)
         schedule = BookingAISchedule.objects.get(group=self.group)
@@ -427,7 +427,7 @@ class ManualAIResearchTests(TestCase):
                 process_batch(review_ai=True)
             run.refresh_from_db()
             self.assertEqual(run.status, 'succeeded', run.last_error_code)
-            self.assertEqual(http.call_args.kwargs['body']['tools'], [{'type': 'web_search'}])
+            self.assertEqual(http.call_args.kwargs['body']['tools'], [{'type': 'web_search', 'search_context_size': 'low'}])
             self.assertFalse(http.call_args.kwargs['body']['store'])
             candidate = BookingCandidate.objects.get(run=run)
             self.assertEqual(candidate.status, 'pending')
@@ -483,6 +483,28 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(rejected.json(), {'status': 'rejected'})
         self.assertEqual(self.client.post(url, {'action': 'reject'}, HTTP_ACCEPT='application/json').status_code, 409)
         self.assertNotContains(self.client.get(reverse('booking:research')), needs_date.title)
+
+    def test_location_search_budgets_for_search_context_and_explains_an_overage(self):
+        preview = self.client.post(reverse('booking:research_preview', args=['ai_locations']), {'target': 4}, follow=True)
+        run = preview.context['run']
+        self.assertEqual(run.scope['maximum_usd'], '0.152096')
+        self.assertEqual(self.client.post(reverse('booking:research_confirm', args=[run.pk]),
+            {'consent': 'analyze_evidence'}).status_code, 302)
+        valid = {'kind': 'location', 'source_url': SOURCE, 'quote': 'Live music at River Concerts.', 'locations': [LOCATION]}
+        first = self.response([valid])
+        first[1]['usage']['input_tokens'] = 60000
+        second = self.response([])
+        second[1]['usage']['input_tokens'] = 150000
+        with patch('booking.services.ai_research.http_json', side_effect=[*first, *second]) as http:
+            process_batch(review_ai=True)
+            process_batch(review_ai=True)
+        run.refresh_from_db()
+        self.assertEqual((run.status, run.last_error_code, run.processed), ('failed', 'ai_cost_exceeded', 1))
+        self.assertEqual(http.call_args.kwargs['body']['tools'], [{'type': 'web_search', 'search_context_size': 'low'}])
+        page = self.client.get(reverse('booking:research_run', args=[run.pk]))
+        self.assertContains(page, '150000 input tokens')
+        self.assertContains(page, 'Estimated cost $0.160600')
+        self.assertContains(page, 'Approved estimate $0.152096')
 
     def test_location_search_targets_event_organizers_and_saves_named_programs(self):
         run = self.start('ai_locations')

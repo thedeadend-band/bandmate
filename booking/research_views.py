@@ -205,9 +205,13 @@ def run_detail(request, run_id):
             'can_edit_settings': can_manage_connections(request.user, request.active_group),
         }
     failed_output_tokens = None
+    failed_cost_usage = None
     if run.job_id and run.last_error_code == 'ai_incomplete_or_over_limit':
         failed_output_tokens = BookingAIUsage.objects.filter(group=request.active_group, job_id=run.job_id,
             result=run.last_error_code).order_by('-attempt').values_list('output_tokens', flat=True).first()
+    if run.job_id and run.last_error_code == 'ai_cost_exceeded':
+        failed_cost_usage = BookingAIUsage.objects.filter(group=request.active_group, job_id=run.job_id,
+            result=run.last_error_code).select_related('reservation').order_by('-attempt').first()
     if result_type and run.job_id:
         result_count = run.bookingcandidate_set.count()
         total_cost = BookingAIUsage.objects.filter(group=request.active_group, job_id=run.job_id).aggregate(
@@ -234,6 +238,7 @@ def run_detail(request, run_id):
         'gmail_limit_recovery': gmail_limit_recovery,
         'approved_leads': approved_leads,
         'failed_output_tokens': failed_output_tokens,
+        'failed_cost_usage': failed_cost_usage,
         'is_manager': role == BookingMembershipRole.Role.MANAGER,
         'can_confirm': role == BookingMembershipRole.Role.MANAGER and run.actor_id == request.user.pk and run.status == 'preview',
         'ai_evidence': evidence, 'ai_search': run.kind in AI_RESEARCH_KINDS,
@@ -257,6 +262,9 @@ def confirm(request, run_id):
         if run.kind == 'ai_gmail' and exc.code == 'ai_scope_changed':
             return render(request, 'booking/ai_search_error.html', {'nav_active': 'booking',
                 'message': 'AI settings changed after this Gmail Search preview was created. Start a fresh preview from Jobs.'}, status=400)
+        if run.scope.get('search_calls') and exc.code == 'ai_scope_changed':
+            return render(request, 'booking/ai_search_error.html', {'nav_active': 'booking',
+                'message': 'The AI search settings or cost estimate changed. Start a fresh preview from Jobs.'}, status=400)
         return HttpResponseBadRequest('Research could not be queued: ' + exc.code)
     return redirect('booking:research_run', run_id=run_id)
 

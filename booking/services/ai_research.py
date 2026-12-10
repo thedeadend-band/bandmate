@@ -42,6 +42,7 @@ AI_SEARCH_JOBS = {
 AI_RESEARCH_KINDS = (*AI_SEARCH_JOBS, BookingJob.Kind.AI_CONTACTS)
 SEARCH_CALLS = 2
 SEARCH_CALL_PRICE = Decimal('0.01')
+WEB_SEARCH_CONTEXT_TOKENS = 128000
 MAIL_QUERY = '{in:inbox in:sent}'
 MAIL_RETENTION_DAYS = 30
 MAX_RESULTS = 4
@@ -149,7 +150,7 @@ def public_hints(group):
     return hints
 
 
-def ai_policy(group, kind, *, approved_output_limit=None):
+def ai_policy(group, kind, *, approved_output_limit=None, legacy_web_estimate=False):
     config = BookingSettings.objects.get(group=group)
     if not config.ai_enabled:
         raise ProviderError('ai_disabled')
@@ -168,13 +169,19 @@ def ai_policy(group, kind, *, approved_output_limit=None):
     if input_cap <= 0 or output_cap < 16:
         raise ProviderError('ai_token_limit')
     web_calls = 0 if kind in ('ai_gmail', 'ai_url') else SEARCH_CALLS
-    # Search content is billed as input. Reserve headroom for tool content
-    # separately from the cap on what we send to the token-count endpoint.
-    reserved_inputs = input_cap + 16000 * web_calls
+    search_settings = {}
+    reserved_inputs = input_cap
+    if web_calls:
+        if legacy_web_estimate:
+            reserved_inputs += 16000 * web_calls
+        else:
+            # Search results are billed as input and can fill the web-search context window.
+            reserved_inputs = WEB_SEARCH_CONTEXT_TOKENS
+            search_settings['search_context_size'] = 'low'
     maximum = cost(rates, reserved_inputs, output_cap) + SEARCH_CALL_PRICE * web_calls
     return config, {'model': config.ai_model, 'pricing': rates, 'max_input_tokens': input_cap,
         'max_output_tokens': output_cap, 'maximum_usd': str(maximum), 'search_calls': web_calls,
-        'credential_generation': credential.generation, 'ai_processing': True}
+        'credential_generation': credential.generation, 'ai_processing': True, **search_settings}
 
 
 def gmail_connection(group):
@@ -257,7 +264,9 @@ def center_coordinates(config):
 
 def validate_scope(group, kind, scope, *, approved=True):
     # Existing Gmail runs retain the cap and cost their users approved.
-    config, policy = ai_policy(group, kind, approved_output_limit=scope.get('max_output_tokens') if approved else None)
+    legacy_web = bool(approved and scope.get('search_calls') and 'search_context_size' not in scope)
+    config, policy = ai_policy(group, kind, approved_output_limit=scope.get('max_output_tokens') if approved else None,
+        legacy_web_estimate=legacy_web)
     if any(scope.get(field) != value for field, value in policy.items()):
         raise ProviderError('ai_scope_changed')
     if kind == 'ai_url':
@@ -325,7 +334,10 @@ def request_results(job, run, payload, request_key, *, result_limit=None):
         live_run(job)
         body.update(store=False, max_output_tokens=scope['max_output_tokens'])
         if web_calls:
-            body.update(tools=[{'type': 'web_search'}], max_tool_calls=web_calls,
+            tool = {'type': 'web_search'}
+            if scope.get('search_context_size'):
+                tool['search_context_size'] = scope['search_context_size']
+            body.update(tools=[tool], max_tool_calls=web_calls,
                 include=['web_search_call.action.sources'], tool_choice='required')
         response = http_json('https://api.openai.com/v1/responses', method='POST', token=key, body=body,
             timeout=95 if web_calls else 55)
