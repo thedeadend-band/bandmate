@@ -1,4 +1,5 @@
 {% extends "player/base.html" %}
+{% load player_tags %}
 {% block title %}Booking – BandMate{% endblock %}
 {% block content %}
 <div class="section-header">
@@ -6,7 +7,7 @@
 </div>
 <p class="booking-intro">{{ opportunity_count }} visible opportunit{{ opportunity_count|pluralize:"y,ies" }}</p>
 <div class="booking-grid">
-<section class="booking-panel"><h2>Recent outreach</h2><ul>{% for message in outreach %}<li><a href="{% url 'booking:message' message.pk %}">{{ message.snapshot.subject }}</a> · {{ message.status }} · {{ message.created_at }}</li>{% empty %}<li>No approved messages.</li>{% endfor %}</ul></section>
+<section class="booking-panel"><h2>Recent outreach</h2><ul>{% for message in outreach %}<li><a href="{% url 'booking:message' message.pk %}">{{ message.snapshot.subject }}</a> · {{ message.status }} · {% local_timestamp message.created_at %}</li>{% empty %}<li>No approved messages.</li>{% endfor %}</ul></section>
 <section class="booking-panel"><h2>Verified deadlines · next 60 days</h2><ul class="feature-record-list">{% for opportunity in deadlines %}<li><a href="{% url 'booking:record_detail' 'opportunities' opportunity.pk %}">{{ opportunity.name }}</a> · {{ opportunity.verified_deadline }} · {{ opportunity.event_year }} cycle</li>{% empty %}<li>No upcoming verified deadlines.</li>{% endfor %}</ul></section>
 <section class="booking-panel"><h2>Follow-ups · due or within 14 days</h2><p>Reminders never send email automatically.</p><ul class="feature-record-list">{% for reminder in followups %}<li><a href="{% url 'booking:record_detail' 'opportunities' reminder.opportunity_id %}">{{ reminder.opportunity.name }}</a> · {{ reminder.due_date }} · {{ reminder.note }}</li>{% empty %}<li>No follow-ups due.</li>{% endfor %}</ul></section>
 </div>{% endblock %}

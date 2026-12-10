@@ -1,3 +1,4 @@
+{% load player_tags %}
 <section class="settings-section">
 {% if error %}<p class="error-text" role="alert">{{ error }}</p>{% endif %}
 <h2 class="settings-subtitle">OpenAI {% include 'player/_integration_verified.html' with integration='openai' verified=policy_form.key_validated %}</h2>
@@ -68,7 +69,7 @@
 </form>
 <h3 class="settings-subheading">Recent connection checks</h3>
 <p>Checks run in the Booking worker. The list shows the status at page load.</p>
-<ul>{% for job in jobs %}<li>{{ job.get_kind_display }} · {{ job.status }}{% if job.error_code %} · {{ job.error_code }}{% endif %} · {{ job.created_at }}</li>{% empty %}<li>No checks requested.</li>{% endfor %}</ul>
+<ul>{% for job in jobs %}<li>{{ job.get_kind_display }} · {{ job.status }}{% if job.error_code %} · {{ job.error_code }}{% endif %} · {% local_timestamp job.created_at %}</li>{% empty %}<li>No checks requested.</li>{% endfor %}</ul>
 </section>
 
 <section class="settings-section" id="gmail-settings">

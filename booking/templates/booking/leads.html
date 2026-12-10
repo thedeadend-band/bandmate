@@ -1,4 +1,5 @@
 {% extends 'player/base.html' %}
+{% load player_tags %}
 {% block title %}Booking · Leads{% endblock %}
 {% block content %}
 <div class="section-header"><h1 class="page-title">Booking · Leads</h1></div>
@@ -14,7 +15,7 @@
       <thead><tr><th>Submitted</th><th>Lead</th><th>Status</th></tr></thead>
       <tbody>
       {% for lead in page %}
-      <tr><td>{{ lead.created_at }}</td><td><div class="feature-prewrap">{{ lead.text }}</div>{% if lead.gmail_reference_id %}<small>Gmail Search</small>{% endif %}</td>
+      <tr><td>{% local_timestamp lead.created_at %}</td><td><div class="feature-prewrap">{{ lead.text }}</div>{% if lead.gmail_reference_id %}<small>Gmail Search</small>{% endif %}</td>
         <td>{% if lead.processed_run_id %}<a href="{% url 'booking:research_run' lead.processed_run_id %}">Researched</a>{% elif lead.processed_at %}Researched{% else %}Queued{% endif %}</td></tr>
       {% empty %}<tr><td colspan="3">No leads yet.</td></tr>{% endfor %}
       </tbody>

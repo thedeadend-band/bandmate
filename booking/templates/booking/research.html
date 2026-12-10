@@ -1,5 +1,5 @@
 {% extends "player/base.html" %}
-{% load static %}
+{% load static player_tags %}
 {% block title %}Booking · Review{% endblock %}
 {% block content %}
 <div class="section-header"><h1 class="page-title">Booking · Review</h1></div>
@@ -25,7 +25,7 @@
             {% endif %}
           </td>
           <td>{{ candidate.run.get_kind_display }}</td>
-          <td>{{ candidate.created_at }}</td>
+          <td>{% local_timestamp candidate.created_at %}</td>
           {% if show_actions %}
             {% if candidate.run.kind in ai_research_kinds %}
             <td>

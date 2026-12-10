@@ -132,6 +132,8 @@ class ManualAIResearchTests(TestCase):
         self.assertNotContains(self.client.get(url), 'Another band’s tip')
         self.assertRedirects(self.client.post(url, {'text': 'Look up River Concerts'}), url)
         lead = BookingLead.objects.get(group=self.group)
+        self.assertContains(self.client.get(url),
+            f'<time datetime="{lead.created_at.isoformat(timespec="milliseconds")}" data-local-time>')
         preview = self.client.post(reverse('booking:research_preview', args=['ai_leads']), follow=True)
         self.assertContains(preview, lead.text)
         run = preview.context['run']

@@ -1,7 +1,8 @@
 {% extends "player/base.html" %}
+{% load player_tags %}
 {% block title %}Review {{ candidate.title }} – Booking{% endblock %}
 {% block content %}<div class="wiz-content feature-content">
-<h1 class="page-title">Review: {{ candidate.title }}</h1><p>{{ active_group.name }} · {{ candidate.source_type }} · {{ candidate.created_at }} · {{ candidate.status }}</p>
+<h1 class="page-title">Review: {{ candidate.title }}</h1><p>{{ active_group.name }} · {{ candidate.source_type }} · {% local_timestamp candidate.created_at %} · {{ candidate.status }}</p>
 {% if candidate.source_type == 'url' or candidate.source_type == 'search' %}<p><a href="{{ candidate.source_ref }}" target="_blank" rel="noopener noreferrer">Open source</a></p>{% endif %}
 {% if candidate.source_type == 'search' %}<p>Dates and location are unverified. Use <a href="{% url 'booking:research_preview' 'ai_url' %}?url={{ candidate.source_ref|urlencode }}">URL Search</a> to review the source page.</p>{% endif %}
 {% if is_manager and candidate.source_type == 'search' %}<form method="post" action="{% url 'booking:source_preview' candidate.pk %}">{% csrf_token %}<button class="btn btn-secondary">Preview research of this source</button></form>{% endif %}

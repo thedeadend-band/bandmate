@@ -1,10 +1,3 @@
-const nextRun = document.querySelector('[data-automation-next-run]');
-if (nextRun) {
-    nextRun.textContent = new Date(nextRun.dateTime).toLocaleString(undefined, {
-        dateStyle: 'medium', timeStyle: 'short',
-    });
-}
-
 const schedule = document.querySelector('[data-automation-settings]');
 if (schedule) {
     const enabled = schedule.elements.namedItem('enabled');
