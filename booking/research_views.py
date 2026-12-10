@@ -19,8 +19,8 @@ from .record_forms import OpportunityForm
 from .services.records import EDIT_ROLES, lock_band, SuppressionIndex, save_record, remember_aliases
 from .services.research_jobs import new_preview, confirm_preview
 from .services.providers import configured
-from .services.ai_research import AI_RESEARCH_KINDS, AI_SEARCH_JOBS, MAX_TARGET_RESULTS, RESULT_TYPES, average_cost
-from .services.ai_review import promote, proposal_is_blocked, suggested_contacts
+from .services.ai_research import AI_RESEARCH_KINDS, AI_SEARCH_JOBS, MAX_TARGET_RESULTS, RESULT_TYPES, average_cost, pending_leads
+from .services.ai_review import promote, promote_contact_only, proposal_is_blocked, suggested_contacts
 from .services.imports import purge_messages
 
 
@@ -66,17 +66,18 @@ def jobs(request):
             raise Http404
         if form.is_valid():
             data = form.cleaned_data
-            from .services.automation import target_for_budget
+            from .services.automation import lead_budget_for_cycle, target_for_budget
             with transaction.atomic():
                 lock_band(group)
                 if not can_manage_connections(request.user, group):
                     raise Http404
                 if data['enabled']:
                     try:
-                        target_for_budget(group, data['budget_usd'])
+                        target_for_budget(group, data['budget_usd'], lead_budget=lead_budget_for_cycle(group, data['budget_usd']))
                     except ProviderError as exc:
                         form.add_error('budget_usd', 'The current AI configuration cannot fund the schedule. ' +
-                            ('Allow enough for one request in each search.' if exc.code == 'budget_too_low_for_three_searches' else exc.code.replace('_', ' ')))
+                            ('Allow enough for one request in each search, including Lead Search when leads are queued.'
+                                if exc.code in ('budget_too_low_for_three_searches', 'budget_too_low_for_leads') else exc.code.replace('_', ' ')))
                 if not form.errors:
                     values = {'enabled': data['enabled'], 'actor': request.user, 'last_error': ''}
                     if data['enabled']:
@@ -96,6 +97,7 @@ def jobs(request):
     active_kinds = set(BookingResearchRun.objects.filter(group=request.active_group, status__in=['queued', 'running'],
         kind__in=AI_SEARCH_JOBS).values_list('kind', flat=True))
     return render(request, 'booking/jobs.html', {'nav_active': 'booking',
+        'has_queued_leads': pending_leads(group).exists(),
         'ai_jobs': [(kind, description, kind in active_kinds, RESULT_TYPES.get(kind, ('', ''))[1])
             for kind, description in AI_SEARCH_JOBS.items()],
         'runs': BookingResearchRun.objects.filter(group=request.active_group).order_by('-created_at')[:20],
@@ -129,6 +131,7 @@ def preview(request, kind):
         except ProviderError as exc:
             message = {
                 'ai_disabled': 'Enable AI for this band in Settings.',
+                'lead_queue_empty': 'Add leads in Booking → Leads before starting Lead Search.',
                 'model_or_credential_unavailable': 'Validate the band’s OpenAI key and select a model in Settings.',
                 'gmail_disconnected': 'Connect Gmail for this band in Settings.',
                 'search_center_required': 'Set the booking search center in Preferences.',
@@ -188,6 +191,11 @@ def run_detail(request, run_id):
     run = get_object_or_404(BookingResearchRun, pk=run_id, group=request.active_group)
     result_count, total_cost, average = None, None, None
     result_type = RESULT_TYPES.get(run.kind, ('', ''))[0]
+    approved_leads = None
+    if run.kind == 'ai_leads' and run.status == 'preview':
+        approved_leads = pending_leads(request.active_group).filter(pk__in=run.scope['lead_ids']).order_by('pk')
+    if run.kind == 'ai_leads':
+        result_type = 'suggestion'
     gmail_limit_recovery = None
     if run.kind == 'ai_gmail' and run.last_error_code == 'ai_output_token_limit':
         current_limit = BookingSettings.objects.values_list('max_output_tokens', flat=True).get(group=request.active_group)
@@ -224,6 +232,7 @@ def run_detail(request, run_id):
     return render(request, 'booking/research_run.html', {'nav_active': 'booking', 'run': run,
         'result_count': result_count, 'total_cost': total_cost, 'cost_per_result': average, 'result_type': result_type,
         'gmail_limit_recovery': gmail_limit_recovery,
+        'approved_leads': approved_leads,
         'failed_output_tokens': failed_output_tokens,
         'is_manager': role == BookingMembershipRole.Role.MANAGER,
         'can_confirm': role == BookingMembershipRole.Role.MANAGER and run.actor_id == request.user.pk and run.status == 'preview',
@@ -242,6 +251,9 @@ def confirm(request, run_id):
     try:
         confirm_preview(request.active_group, request.user, run_id)
     except ProviderError as exc:
+        if exc.code == 'lead_queue_changed':
+            return render(request, 'booking/ai_search_error.html', {'nav_active': 'booking',
+                'message': 'A lead in this preview has already been researched. Start a fresh preview from Jobs.'}, status=400)
         if run.kind == 'ai_gmail' and exc.code == 'ai_scope_changed':
             return render(request, 'booking/ai_search_error.html', {'nav_active': 'booking',
                 'message': 'AI settings changed after this Gmail Search preview was created. Start a fresh preview from Jobs.'}, status=400)
@@ -325,8 +337,8 @@ def review_ai_candidate(request, candidate):
     if request.method == 'POST':
         quick_review = request.headers.get('Accept') == 'application/json'
         action = request.POST.get('action')
-        if action not in ('accept', 'reject'):
-            return HttpResponseBadRequest('Choose confirm or reject.')
+        if action not in ('accept', 'accept_contact', 'reject'):
+            return HttpResponseBadRequest('Choose a review action.')
         try:
             with transaction.atomic():
                 lock_band(request.active_group)
@@ -341,9 +353,12 @@ def review_ai_candidate(request, candidate):
                     candidate.opportunity = promote(candidate, request.user,
                         contact_id=request.POST.get('contact_id', ''), contact_name=request.POST.get('contact_name', '').strip(),
                             contact_email=request.POST.get('contact_email', '').strip(), event_date=request.POST.get('event_date', ''))
-                candidate.status = 'accepted' if action == 'accept' else 'rejected'
+                elif action == 'accept_contact':
+                    promote_contact_only(candidate, request.user)
+                candidate.status = 'rejected' if action == 'reject' else 'accepted'
                 candidate.save(update_fields=['opportunity', 'status'])
-                audit(request.active_group, request.user, 'booking.candidate.' + candidate.status, candidate.pk)
+                audit(request.active_group, request.user, 'booking.candidate.' + candidate.status, candidate.pk,
+                    new='contact_only' if action == 'accept_contact' else '')
             if quick_review:
                 return JsonResponse({'status': candidate.status})
             return redirect('booking:research')

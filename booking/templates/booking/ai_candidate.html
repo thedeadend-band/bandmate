@@ -52,6 +52,7 @@
     {% endif %}
     <div class="feature-actions">
     <button name="action" value="accept" class="btn btn-add">Confirm{% if proposal.locations or proposal.contact %} and save linked records{% endif %}</button>
+    {% if proposal.kind == 'location' and proposal.contact %}<button name="action" value="accept_contact" class="btn btn-secondary">Save contact only</button>{% endif %}
     <button name="action" value="reject" class="btn btn-secondary" formnovalidate>Reject</button>
     </div>
   </form>

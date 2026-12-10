@@ -22,7 +22,8 @@ reviewTables.addEventListener('submit', async event => {
     status.textContent = action === 'accept' ? 'Saving suggestion and linked records…' : 'Rejecting suggestion…';
 
     try {
-        const response = await fetch(form.action, {
+        // The submit buttons named "action" can mask the form's action property.
+        const response = await fetch(form.getAttribute('action'), {
             method: 'POST',
             headers: {Accept: 'application/json'},
             body,

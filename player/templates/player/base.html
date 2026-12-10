@@ -88,6 +88,7 @@
       <div class="sidebar-subnav" id="booking-subnav" role="group" aria-label="Booking" hidden>
         <a href="{% url 'booking:contacts' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'contacts' %} active{% endif %}">Contacts</a>
         <a href="{% url 'booking:jobs' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'jobs' %} active{% endif %}">Jobs</a>
+        <a href="{% url 'booking:leads' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'leads' %} active{% endif %}">Leads</a>
         <a href="{% url 'booking:locations' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'locations' %} active{% endif %}">Locations</a>
         <a href="{% url 'booking:directory' 'opportunities' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'opportunities' %} active{% endif %}">Opportunities</a>
         <a href="{% url 'booking:drafts' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'outreach' %} active{% endif %}">Outreach</a>

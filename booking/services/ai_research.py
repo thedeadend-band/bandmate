@@ -12,11 +12,12 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator, validate_email
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.html import strip_tags
 
 from bandmate.credential_vault import unseal
-from booking.models import (BookingAIUsage, BookingArtistReference, BookingCandidate, BookingConversationReference,
+from booking.models import (BookingAIUsage, BookingArtistReference, BookingCandidate, BookingConversationReference, BookingLead,
     BookingGmailConnection, BookingJob, BookingLocation, BookingOpenAICredential, BookingSettings)
 from calendar_integrations.services.google import ProviderError, http_json
 from . import budgets
@@ -30,8 +31,9 @@ from .imports import live_run, parse_message, save_checkpoint
 from .records import SuppressionIndex, canonical_url, digest, lock_band, normalized
 
 AI_SEARCH_JOBS = {
+    BookingJob.Kind.AI_LEADS: 'Research queued leads for peers, locations, contacts, or opportunities.',
     BookingJob.Kind.AI_PEERS: 'Find similar artists and bands that perform in your booking area.',
-    BookingJob.Kind.AI_GMAIL: 'Review inbox and sent messages for booking contacts and locations.',
+    BookingJob.Kind.AI_GMAIL: 'Review inbox and sent messages for booking contacts, locations, and leads.',
     BookingJob.Kind.AI_LOCATIONS: 'Find festivals, community events, concert series, and venues in your booking area.',
     BookingJob.Kind.AI_OPPORTUNITIES: 'Find booking calls, applications, and deadlines using your saved leads.',
     BookingJob.Kind.AI_URL: 'Analyze a specific public page for peers, locations, contacts, or opportunities.',
@@ -44,6 +46,7 @@ MAIL_QUERY = '{in:inbox in:sent}'
 MAIL_RETENTION_DAYS = 30
 MAX_RESULTS = 4
 MAX_TARGET_RESULTS = 24
+MAX_LEADS_PER_RUN = 12
 RESULT_TYPES = {'ai_peers': ('peer', 'peers'), 'ai_locations': ('location', 'locations'),
     'ai_opportunities': ('opportunity', 'opportunities'), 'ai_contacts': ('contact', 'contacts')}
 AREAS = ('search_center', 'radius_miles', 'genres', 'excluded_cities', 'target_years')
@@ -67,8 +70,23 @@ RESULT = object_schema(['name', 'city', 'website', 'genres', 'source_url', 'quot
     locations={'type': 'array', 'maxItems': 4, 'items': LOCATION},
     contacts={'type': 'array', 'maxItems': 1, 'items': CONTACT})
 SCHEMA = object_schema([], results={'type': 'array', 'maxItems': MAX_RESULTS, 'items': RESULT})
+GMAIL_SCHEMA = object_schema([], results={'type': 'array', 'maxItems': MAX_RESULTS, 'items': {
+    **RESULT, 'properties': {**RESULT['properties'], 'kind': {'type': 'string',
+        'enum': ['location', 'contact', 'opportunity_lead']}}}})
+GMAIL_LEAD_INSTRUCTIONS = ('If the message is a booking inquiry or invitation about a named public event or series, '
+    'also return one opportunity_lead. Prioritize that lead over a location with only a name. Its name must be the exact public '
+    'event or series name from the message, and its quote must show the inquiry or invitation. Leave other fields empty. '
+    'Include an inquiry asking whether booking is open even when it has no date or deadline. Skip events mentioned only as '
+    'past experience, examples, or in a signature. Never infer an event name, contact, date, or deadline.')
+PERSONAL_MAIL_DOMAINS = {'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'yahoo.com',
+    'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'comcast.net'}
 
 TASKS = {
+    'ai_leads': ('Research the supplied lead. Use the lead only as a starting point and verify findings on public sources. '
+        'Search public names, places, and event details only. Keep private contact details and other private text out of search queries. '
+        'Return supported peers, locations, booking contacts, or opportunities. For an opportunity, include its event year, '
+        'a linked location, and a published application URL or deadline. If there is no formal application, return an opportunity '
+        'only if you can verify a future event date and a published booking contact. Do not suggest a past edition as open.'),
     'ai_peers': 'Find peer artists/bands/groups with similar genres or gig choices that have evidence of performing in the booking area. Return peer results.',
     'ai_locations': (
         'Find live-music booking destinations in the configured area, including named events and programs as locations in their own right. '
@@ -166,7 +184,12 @@ def gmail_connection(group):
     return connection
 
 
-def search_scope(group, kind, *, url='', city_search=False, target=None):
+def pending_leads(group):
+    return BookingLead.objects.filter(group=group, processed_at__isnull=True).filter(
+        Q(gmail_reference__isnull=True) | Q(gmail_reference__purged=False, gmail_reference__expires_at__gt=timezone.now()))
+
+
+def search_scope(group, kind, *, url='', city_search=False, target=None, lead_budget=None):
     config, policy = ai_policy(group, kind)
     if kind == 'ai_url':
         if not valid_url(url):
@@ -179,8 +202,21 @@ def search_scope(group, kind, *, url='', city_search=False, target=None):
         connection = gmail_connection(group)
         if Decimal(policy['maximum_usd']) > config.monthly_budget_usd:
             raise ProviderError('search_budget_too_low')
-        return {**policy, 'gmail_generation': connection.generation, 'mailbox': connection.mailbox,
+        return {**policy, 'gmail_generation': connection.generation, 'mailbox': connection.mailbox, 'collect_opportunity_leads': True,
             'query': f'{MAIL_QUERY} before:{int(timezone.now().timestamp())}', 'retention_days': MAIL_RETENTION_DAYS}
+    if kind == 'ai_leads':
+        if not pending_leads(group).exists():
+            raise ProviderError('lead_queue_empty')
+        per_lead = Decimal(policy['maximum_usd'])
+        budget = config.monthly_budget_usd if lead_budget is None else min(lead_budget, config.monthly_budget_usd)
+        limit = min(MAX_LEADS_PER_RUN, int(budget // per_lead))
+        if not limit:
+            raise ProviderError('search_budget_too_low')
+        lead_ids = list(pending_leads(group).order_by('pk').values_list('pk', flat=True)[:limit])
+        if not lead_ids:
+            raise ProviderError('lead_queue_empty')
+        return {**policy, 'lead_ids': lead_ids, 'request_limit': len(lead_ids), 'band': group.name,
+            'area': {field: getattr(config, field) for field in AREAS}, 'total_maximum_usd': str(per_lead * len(lead_ids))}
     if not config.search_center.strip():
         raise ProviderError('search_center_required')
     scope = {**policy, 'area': {field: getattr(config, field) for field in AREAS},
@@ -235,7 +271,9 @@ def validate_scope(group, kind, scope, *, approved=True):
           or (kind == 'ai_opportunities' and scope['hints'] != public_hints(group))
           or (scope.get('cities') and scope['center_coordinates'] != center_coordinates(config))):
         raise ProviderError('search_scope_changed')
-    if kind in RESULT_TYPES and Decimal(scope['maximum_usd']) > config.monthly_budget_usd:
+    if kind == 'ai_leads' and not approved and pending_leads(group).filter(pk__in=scope['lead_ids']).count() != len(scope['lead_ids']):
+        raise ProviderError('lead_queue_changed')
+    if (kind in RESULT_TYPES or kind == 'ai_leads') and Decimal(scope['maximum_usd']) > config.monthly_budget_usd:
         raise ProviderError('search_budget_too_low')
 
 
@@ -254,6 +292,9 @@ def request_results(job, run, payload, request_key, *, result_limit=None):
         body = {'model': scope['model'], 'instructions': INSTRUCTIONS + '\n' + TASKS[job.kind],
             'input': payload, 'text': {'format': {'type': 'json_schema', 'name': 'booking_leads', 'strict': True,
             'schema': SCHEMA}}}
+        if job.kind == 'ai_gmail' and scope.get('collect_opportunity_leads'):
+            body['instructions'] += '\n' + GMAIL_LEAD_INSTRUCTIONS
+            body['text']['format']['schema'] = GMAIL_SCHEMA
         if web_calls:
             body['instructions'] += '\nUse web search, choose a source_url actually retrieved, and quote a short supporting passage.'
             body['instructions'] += ('\nNOT clause: exclude matches from exclude_previous_results. '
@@ -433,7 +474,7 @@ def clean_contact(row, source, sources, evidence):
     return contact
 
 
-def opportunity_dates(fields, quote):
+def opportunity_dates(fields, quote, *, allow_booking_contact=False):
     year = fields.get('event_year', '')
     if not year.isascii() or not year.isdigit() or not 1900 <= int(year) <= 2200:
         return False
@@ -451,13 +492,17 @@ def opportunity_dates(fields, quote):
             del fields[field]
     if fields.get('application_open_date') and fields.get('deadline') and fields['application_open_date'] > fields['deadline']:
         del fields['application_open_date']
-    return bool(fields.get('deadline') or fields.get('application_url'))
+    contact = fields.get('contact', {})
+    return bool(fields.get('deadline') or fields.get('application_url') or (
+        allow_booking_contact and fields.get('event_date', '') >= timezone.localdate().isoformat()
+        and contact.get('source_url') and (contact.get('email') or contact.get('phone'))))
 
 
 def proposals(kind, results, sources, evidence='', *, page_url=''):
     expected = {'ai_peers': ['peer'], 'ai_locations': ['location'],
         'ai_opportunities': ['opportunity'], 'ai_contacts': ['contact'], 'ai_gmail': ['location', 'contact'],
-        'ai_url': ['peer', 'location', 'contact', 'opportunity']}[kind]
+        'ai_url': ['peer', 'location', 'contact', 'opportunity'],
+        'ai_leads': ['peer', 'location', 'contact', 'opportunity']}[kind]
     for item in results:
         if not isinstance(item, dict) or item.get('kind') not in expected:
             continue
@@ -497,7 +542,7 @@ def proposals(kind, results, sources, evidence='', *, page_url=''):
             fields['city'] = fields['locations'][0].get('city', '')
             deadline_quote, deadline_source = supported_quote(item, 'deadline_excerpt', 'deadline_source',
                 source, sources, evidence, quote)
-            if not opportunity_dates(fields, deadline_quote):
+            if not opportunity_dates(fields, deadline_quote, allow_booking_contact=kind == 'ai_leads'):
                 continue
             if fields.get('deadline') or fields.get('application_open_date'):
                 fields.update(deadline_source=deadline_source, deadline_excerpt=deadline_quote)
@@ -600,6 +645,29 @@ def web_search(job):
     return completed >= request_limit or (target is not None and count >= target)
 
 
+def lead_search(job):
+    run = live_run(job)
+    validate_scope(job.group, job.kind, run.scope)
+    leads = pending_leads(job.group).filter(pk__in=run.scope['lead_ids']).order_by('pk')
+    lead = leads.first()
+    if lead is None:
+        return True
+    previous = BookingCandidate.objects.filter(group=job.group, source_type='ai_search').order_by('-pk')
+    payload = {'lead': lead.text, 'band': run.scope['band'], 'booking_area': run.scope['area'],
+        'exclude_previous_results': [{field: row[field] for field in ('name', 'city', 'event_year') if row.get(field)}
+            for row in previous.values_list('proposed', flat=True)[:40]]}
+    results, sources, _ = request_results(job, run, json.dumps(payload), uuid5(run.request_key, f'lead:{lead.pk}'))
+    with transaction.atomic():
+        lock_band(job.group)
+        run = live_run(job)
+        validate_scope(job.group, job.kind, run.scope)
+        if leads.filter(pk=lead.pk).update(processed_at=timezone.now(), processed_run=run):
+            save_proposals(job, run, results, sources, limit=MAX_RESULTS)
+            run.processed += 1
+            run.save(update_fields=['processed'])
+    return not leads.exists()
+
+
 def url_search(job):
     run = live_run(job)
     validate_scope(job.group, job.kind, run.scope)
@@ -656,6 +724,25 @@ def message_body(payload):
     return strip_tags(text) if mime == 'text/html' else text
 
 
+def gmail_opportunity_lead(results, evidence, correspondents, index):
+    domains = {address.rpartition('@')[2] for address in correspondents}
+    domains = {domain for domain in domains - PERSONAL_MAIL_DOMAINS if '.' in domain and valid_url('https://' + domain)}
+    organizer = next(iter(domains)) if len(domains) == 1 else ''
+    if organizer and index.blocks_source(url='https://' + organizer):
+        return ''
+    for result in results:
+        if not isinstance(result, dict) or result.get('kind') != 'opportunity_lead':
+            continue
+        name, quote = result.get('name'), result.get('quote')
+        if (not isinstance(name, str) or not re.fullmatch(r"[\w &'’().\-–]{3,120}", name)
+                or not any(ch.isalpha() for ch in name) or re.search(r'(?:\d[ ().\-]*){7,}', name)
+                or not isinstance(quote, str) or not quote.strip() or quote not in evidence
+                or name.casefold() not in quote.casefold() or index.blocks_source(name=name)):
+            continue
+        return f'Look up booking opportunities for {name}.' + (f' Organizer domain {organizer}.' if organizer else '')
+    return ''
+
+
 def gmail_search(job):
     run = live_run(job)
     validate_scope(job.group, job.kind, run.scope)
@@ -678,8 +765,10 @@ def gmail_search(job):
     message_id = checkpoint['pending'][0]
     source_key = digest(run.mailbox_hash + ':' + message_id)
     known = BookingConversationReference.objects.filter(group=job.group, source_key=source_key).first()
+    collect_lead = run.scope.get('collect_opportunity_leads', False)
+    needs_analysis = not known or not known.ai_analyzed or (collect_lead and not known.opportunity_scanned)
     message, results, evidence = None, [], ''
-    if not known or not (known.purged or known.ai_analyzed):
+    if not known or (not known.purged and known.expires_at > timezone.now() and needs_analysis):
         try:
             data = client.message_text(message_id)
         except ProviderError as exc:
@@ -703,8 +792,9 @@ def gmail_search(job):
             if not current or not current.purged:
                 defaults = {'expires_at': timezone.now() + timedelta(days=run.scope['retention_days'])}
                 if evidence:
-                    defaults.update(message, message_id=message_id, ai_analyzed=True)
-                    save_proposals(job, run, results, set(), mail_key=source_key, evidence=evidence)
+                    defaults.update(message, message_id=message_id, ai_analyzed=True, opportunity_scanned=collect_lead)
+                    if not current or not current.ai_analyzed:
+                        save_proposals(job, run, results, set(), mail_key=source_key, evidence=evidence)
                     run.processed += 1
                 else:
                     defaults['purged'] = True
@@ -712,6 +802,14 @@ def gmail_search(job):
                 if evidence and not reference.ai_analyzed:
                     reference.ai_analyzed = True
                     reference.save(update_fields=['ai_analyzed'])
+                if evidence and collect_lead and reference.expires_at > timezone.now():
+                    lead_text = gmail_opportunity_lead(results, evidence, message['correspondents'], SuppressionIndex(job.group))
+                    if lead_text and not BookingLead.objects.filter(group=job.group, text__iexact=lead_text).exists():
+                        BookingLead.objects.get_or_create(group=job.group, gmail_reference=reference,
+                            defaults={'text': lead_text, 'submitted_by': job.actor})
+                    if not reference.opportunity_scanned:
+                        reference.opportunity_scanned = True
+                        reference.save(update_fields=['opportunity_scanned'])
         checkpoint['pending'].pop(0)
         run.checkpoint = checkpoint
         run.save(update_fields=['processed', 'checkpoint'])

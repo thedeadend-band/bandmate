@@ -25,7 +25,7 @@ def new_preview(group, actor, kind, scope, *, automation=None):
     generation, mailbox_hash = 0, ''
     if kind in ai_research.AI_RESEARCH_KINDS:
         scope = ai_research.search_scope(group, kind, url=scope.get('url', ''), city_search=scope.get('city_search', False),
-            target=scope.get('target'))
+            target=scope.get('target'), lead_budget=automation.lead_budget_usd if automation and kind == 'ai_leads' else None)
         generation = scope['credential_generation']
         if automation:
             scope['automation_cycle'] = automation.pk
@@ -90,7 +90,7 @@ def confirm_preview(group, actor, run_id):
         raise ProviderError('daily_research_limit')
     job = BookingJob.objects.create(group=group, actor=actor, kind=run.kind,
         idempotency_key=run.request_key, credential_generation=run.credential_generation, run_after=timezone.now())
-    extended_search = run.scope.get('cities') or run.scope.get('request_limit', 1) > 1
+    extended_search = run.kind == 'ai_leads' or run.scope.get('cities') or run.scope.get('request_limit', 1) > 1
     run_days = 90 if extended_search else 30 if run.kind == 'ai_gmail' else 2
     run.job, run.status, run.expires_at = job, 'queued', timezone.now() + timedelta(days=run_days)
     run.save(update_fields=['job', 'status', 'expires_at'])
@@ -103,7 +103,7 @@ def process_research_job(job):
     if not run:
         BookingJob.objects.filter(pk=job.pk, attempts=job.attempts).update(status='failed', error_code='missing_research_scope')
         return
-    extended_search = run.scope.get('cities') or run.scope.get('request_limit', 1) > 1
+    extended_search = run.kind == 'ai_leads' or run.scope.get('cities') or run.scope.get('request_limit', 1) > 1
     result, error, retry = None, '', False
     try:
         authorized(job)
@@ -128,6 +128,8 @@ def process_research_job(job):
             result = ai_research.gmail_search(job)
         elif job.kind == 'ai_url':
             result = ai_research.url_search(job)
+        elif job.kind == 'ai_leads':
+            result = ai_research.lead_search(job)
         elif job.kind in ai_research.AI_RESEARCH_KINDS:
             result = ai_research.web_search(job)
         authorized(job)

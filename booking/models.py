@@ -112,6 +112,7 @@ class BookingJob(models.Model):
         AI_OPPORTUNITIES = 'ai_opportunities', 'Opportunity Search'
         AI_CONTACTS = 'ai_contacts', 'Contact Search'
         AI_URL = 'ai_url', 'URL Search'
+        AI_LEADS = 'ai_leads', 'Lead Search'
         GMAIL_SEND = 'gmail_send', 'Approved Gmail send'
         GMAIL_RECONCILE = 'gmail_reconcile', 'Check uncertain send'
         GMAIL_REPLIES = 'gmail_replies', 'Read approved conversation replies'
@@ -426,6 +427,19 @@ class BookingResearchRun(models.Model):
     completed_at = models.DateTimeField(null=True, blank=True)
 
 
+class BookingLead(models.Model):
+    group = models.ForeignKey('player.Group', on_delete=models.CASCADE)
+    submitted_by = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
+    text = models.TextField(max_length=2000)
+    created_at = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    processed_run = models.ForeignKey(BookingResearchRun, null=True, on_delete=models.SET_NULL)
+    gmail_reference = models.OneToOneField('BookingConversationReference', null=True, blank=True, on_delete=models.CASCADE)
+
+    class Meta:
+        indexes = [models.Index(fields=['group', 'processed_at', 'id'])]
+
+
 class BookingConversationReference(models.Model):
     group = models.ForeignKey('player.Group', on_delete=models.CASCADE)
     source_key = models.CharField(max_length=64)
@@ -438,6 +452,7 @@ class BookingConversationReference(models.Model):
     expires_at = models.DateTimeField()
     purged = models.BooleanField(default=False)
     ai_analyzed = models.BooleanField(default=False)
+    opportunity_scanned = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -485,6 +500,7 @@ class BookingAISchedule(models.Model):
 class BookingAICycle(models.Model):
     schedule = models.ForeignKey(BookingAISchedule, on_delete=models.CASCADE)
     budget_usd = models.DecimalField(max_digits=8, decimal_places=2)
+    lead_budget_usd = models.DecimalField(max_digits=10, decimal_places=4, default=0)
     target = models.PositiveSmallIntegerField()
     step = models.PositiveSmallIntegerField(default=0)
     current_run = models.ForeignKey(BookingResearchRun, null=True, on_delete=models.PROTECT)

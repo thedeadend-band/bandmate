@@ -16,12 +16,13 @@ from django.utils import timezone
 from bandmate.credential_vault import seal
 from player.models import Group, GroupMembership
 from .models import (BookingAICycle, BookingAISchedule, BookingAIUsage, BookingArtistReference, BookingBudgetReservation, BookingCandidate, BookingContact, BookingConversationReference,
-    BookingContactLocation, BookingEvidence, BookingGmailConnection, BookingJob, BookingLocation, BookingOpenAICredential,
+    BookingContactLocation, BookingEvidence, BookingGmailConnection, BookingJob, BookingLead, BookingLocation, BookingOpenAICredential,
     BookingOpportunity, BookingResearchRun, BookingSettings)
 from .services.connections import GMAIL_READ_SCOPE
 from .services.geography import places_within_radius
 from .services.jobs import process_batch
 from .services.research_jobs import confirm_preview, enqueue_due, new_preview
+from .services.records import digest
 
 
 SOURCE = 'https://festival.example/apply'
@@ -88,7 +89,7 @@ class ManualAIResearchTests(TestCase):
         self.assertContains(page, 'Automated Runs')
         self.assertLess(page.content.index(b'Automated Runs'), page.content.index(b'aria-label="Recent runs"'))
         self.assertContains(page, 'aria-label="Recent runs"')
-        for label in ['Peer Search', 'Gmail Search', 'Location Search', 'Opportunity Search', 'URL Search']:
+        for label in ['Lead Search', 'Peer Search', 'Gmail Search', 'Location Search', 'Opportunity Search', 'URL Search']:
             self.assertContains(page, f'aria-label="Start {label}"')
         for label in ['peers', 'locations', 'opportunities']:
             self.assertContains(page, f'Target {label}')
@@ -123,6 +124,60 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(cycle.status, 'succeeded')
         self.assertEqual(len(set(caps)), 1)
         self.assertLessEqual(sum(caps), schedule.budget_usd)
+
+    def test_lead_queue_processes_the_approved_snapshot_into_review(self):
+        url = reverse('booking:leads')
+        other = Group.objects.create(name='Other band')
+        BookingLead.objects.create(group=other, text='Another band’s tip')
+        self.assertNotContains(self.client.get(url), 'Another band’s tip')
+        self.assertRedirects(self.client.post(url, {'text': 'Look up River Concerts'}), url)
+        lead = BookingLead.objects.get(group=self.group)
+        preview = self.client.post(reverse('booking:research_preview', args=['ai_leads']), follow=True)
+        self.assertContains(preview, lead.text)
+        run = preview.context['run']
+        self.assertEqual(self.client.post(reverse('booking:research_confirm', args=[run.pk]),
+            {'consent': 'analyze_evidence'}).status_code, 302)
+        later = BookingLead.objects.create(group=self.group, text='A later tip')
+        common = {'source_url': SOURCE, 'quote': 'River Concerts is accepting 2027 bookings.'}
+        rows = [dict(common, kind='peer', name='River Band'),
+            dict(common, kind='location', locations=[LOCATION]),
+            dict(common, kind='contact', contact=CONTACT, locations=[LOCATION]),
+            dict(common, kind='opportunity', name='River Concerts 2027 bookings', event_year='2027',
+                locations=[LOCATION], application_url=SOURCE)]
+        with patch('booking.services.ai_research.http_json', side_effect=self.response(rows)) as http:
+            process_batch(review_ai=True)
+        self.assertEqual(json.loads(http.call_args.kwargs['body']['input'])['lead'], lead.text)
+        run.refresh_from_db()
+        lead.refresh_from_db()
+        self.assertEqual((run.status, run.processed, lead.processed_run_id), ('succeeded', 1, run.pk))
+        self.assertCountEqual(run.bookingcandidate_set.values_list('proposed__kind', flat=True),
+            ['peer', 'location', 'contact', 'opportunity'])
+        self.assertEqual(BookingLead.objects.filter(processed_at__isnull=True).count(), 2)
+        self.assertIsNone(later.processed_at)
+        self.assertContains(self.client.get(url), 'Researched')
+
+    def test_automation_researches_leads_first_within_its_share(self):
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+        first = BookingLead.objects.create(group=self.group, text='First lead')
+        second = BookingLead.objects.create(group=self.group, text='Second lead')
+        schedule = BookingAISchedule.objects.create(group=self.group, actor=self.user, enabled=True,
+            budget_usd=Decimal('0.30'))
+        caps = []
+        for kind in ('ai_leads', 'ai_peers', 'ai_locations', 'ai_opportunities'):
+            self.assertEqual(enqueue_due(), 1)
+            cycle = BookingAICycle.objects.get(schedule=schedule)
+            self.assertEqual(cycle.current_run.kind, kind)
+            caps.append(Decimal(cycle.current_run.scope['total_maximum_usd']))
+            if kind == 'ai_leads':
+                self.assertEqual(cycle.current_run.scope['lead_ids'], [first.pk])
+            with patch('booking.services.ai_research.http_json', side_effect=self.response([])):
+                process_batch(review_ai=True)
+        self.assertEqual(enqueue_due(), 0)
+        cycle.refresh_from_db()
+        self.assertEqual(cycle.status, 'succeeded')
+        self.assertLessEqual(sum(caps), schedule.budget_usd)
+        self.assertTrue(BookingLead.objects.filter(pk=second.pk, processed_at__isnull=True).exists())
 
     def test_disabling_automation_preserves_schedule_fields(self):
         self.user.is_staff = True
@@ -317,6 +372,28 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(existing.contacts.count(), 1)
         self.assertTrue(BookingEvidence.objects.filter(record_identity=existing.identity, field_name='location', source_ref=SOURCE).exists())
 
+    def test_location_review_can_save_only_the_email_contact(self):
+        existing = BookingLocation.objects.create(group=self.group, name=LOCATION['name'],
+            city=LOCATION['city'], notes='My location notes')
+        BookingGmailConnection.objects.create(group=self.group, is_connected=True, mailbox='band@example.com',
+            granted_scopes=[GMAIL_READ_SCOPE])
+        run = self.start('ai_gmail')
+        candidate = BookingCandidate.objects.create(group=self.group, run=run, source_key='contact-only-location',
+            source_type='gmail', title=existing.name, excerpt='Booking contact is River Booking.',
+            proposed={'kind': 'location', 'name': existing.name, 'locations': [{**LOCATION, 'address': '100 River Ave'}],
+                'contact': {**CONTACT, 'notes': 'Booking office'}})
+        url = reverse('booking:candidate', args=[candidate.pk])
+        self.assertContains(self.client.get(url), 'Save contact only')
+        self.assertRedirects(self.client.post(url, {'action': 'accept_contact'}), reverse('booking:research'))
+        candidate.refresh_from_db()
+        existing.refresh_from_db()
+        contact = BookingContact.objects.get(group=self.group, email=CONTACT['email'])
+        self.assertEqual(candidate.status, 'accepted')
+        self.assertEqual(contact.notes, 'Booking office')
+        self.assertFalse(contact.locations.exists())
+        self.assertEqual(BookingLocation.objects.filter(group=self.group).count(), 1)
+        self.assertEqual((existing.address, existing.notes), ('', 'My location notes'))
+
     def test_opportunity_search_preserves_published_fee(self):
         run = self.start('ai_opportunities')
         row = {'kind': 'opportunity', 'name': 'River stage applications', 'city': 'Portland', 'category': 'outdoors',
@@ -492,6 +569,68 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(self.client.post(reverse('booking:candidate', args=[candidate.pk]),
             {'action': 'accept', 'event_date': '2027-06-12', 'contact_name': CONTACT['name'], 'contact_email': CONTACT['email']}).status_code, 302)
         self.assertEqual(BookingOpportunity.objects.get().contact.email, CONTACT['email'])
+
+    def test_gmail_inquiry_queues_public_research_for_a_previously_analyzed_email(self):
+        mailbox = 'band@example.com'
+        BookingGmailConnection.objects.create(group=self.group, is_connected=True, mailbox=mailbox,
+            granted_scopes=[GMAIL_READ_SCOPE])
+        message_id = 'pavilion-inquiry'
+        reference = BookingConversationReference.objects.create(group=self.group, message_id=message_id,
+            source_key=digest(digest(mailbox) + ':' + message_id), ai_analyzed=True,
+            expires_at=timezone.now() + timedelta(days=7))
+        run = self.start('ai_gmail')
+        name = 'Summer Nights at the Pavilion'
+        quote = f'Are you currently booking musicians for {name}?'
+        text = quote + ' Private production notes can be shared on request.'
+        organizer = 'parks@city.example'
+        message = {'id': message_id, 'internalDate': '1715900000000', 'payload': {'mimeType': 'text/plain',
+            'body': {'data': base64.urlsafe_b64encode(text.encode()).decode()},
+            'headers': [{'name': 'From', 'value': mailbox}, {'name': 'To', 'value': organizer}]}}
+        extracted = [{'kind': 'opportunity_lead', 'name': name, 'quote': quote}]
+        with (patch('booking.services.ai_research.GmailReader') as reader,
+              patch('booking.services.ai_research.http_json', side_effect=self.response(extracted, web=False)) as http):
+            gmail = reader.return_value
+            gmail.messages.return_value = {'messages': [{'id': message_id}]}
+            gmail.message_text.return_value = message
+            process_batch(review_ai=True)
+            process_batch(review_ai=True)
+        self.assertNotIn('tools', http.call_args.kwargs['body'])
+        self.assertIn(organizer, http.call_args.kwargs['body']['input'])
+        run.refresh_from_db()
+        reference.refresh_from_db()
+        self.assertEqual(run.status, 'succeeded')
+        self.assertTrue(reference.opportunity_scanned)
+        self.assertFalse(run.bookingcandidate_set.exists())
+        lead = BookingLead.objects.get(gmail_reference=reference)
+        self.assertEqual(lead.text, f'Look up booking opportunities for {name}. Organizer domain city.example.')
+
+        lead_run = self.start('ai_leads')
+        event_date = timezone.localdate() + timedelta(days=30)
+        public_result = {'kind': 'opportunity', 'name': name, 'event_year': str(event_date.year),
+            'event_date': event_date.isoformat(), 'locations': [LOCATION], 'source_url': SOURCE,
+            'contact': {'name': 'Parks Department', 'email': organizer, 'source_url': SOURCE,
+                'quote': 'Contact the Parks Department for performer booking.'},
+            'quote': f'{name} takes place on {event_date.isoformat()}.'}
+        with patch('booking.services.ai_research.http_json', side_effect=self.response([public_result])) as http:
+            process_batch(review_ai=True)
+        public_request = http.call_args.kwargs['body']
+        self.assertIn('tools', public_request)
+        self.assertNotIn(organizer, public_request['input'])
+        self.assertNotIn('Private production notes', public_request['input'])
+        self.assertEqual(lead_run.bookingcandidate_set.get(status='pending').proposed['kind'], 'opportunity')
+
+        later = new_preview(self.group, self.user, 'ai_gmail', {})
+        confirm_preview(self.group, self.user, later.pk)
+        with (patch('booking.services.ai_research.GmailReader') as reader,
+              patch('booking.services.ai_research.http_json') as http):
+            gmail = reader.return_value
+            gmail.messages.return_value = {'messages': [{'id': message_id}]}
+            process_batch(review_ai=True)
+            process_batch(review_ai=True)
+        gmail.message_text.assert_not_called()
+        http.assert_not_called()
+        self.client.post(reverse('booking:purge_mail'), {'confirm': 'delete_imported_email'})
+        self.assertFalse(BookingLead.objects.filter(pk=lead.pk).exists())
 
     def test_gmail_uses_mail_text_and_confirms_all_contact_locations(self):
         BookingGmailConnection.objects.create(group=self.group, is_connected=True, mailbox='band@example.com',

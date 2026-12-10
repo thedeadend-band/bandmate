@@ -1,0 +1,29 @@
+{% extends 'player/base.html' %}
+{% block title %}Booking · Leads{% endblock %}
+{% block content %}
+<div class="section-header"><h1 class="page-title">Booking · Leads</h1></div>
+<div class="feature-content">
+  <p>Add a name, link, or tip about a peer artist, location, contact, or booking opportunity. Lead Search sends the text to OpenAI and uses public sources to find suggestions for Review. Automated Runs can send queued leads automatically when enabled. Leave out private information.</p>
+  <form method="post" class="wiz-form">
+    {% csrf_token %}{% include 'player/feature_form_fields.html' %}
+    <button class="btn btn-add" type="submit">Add lead</button>
+  </form>
+  <p>{{ queued_count }} queued · <a href="{% url 'booking:jobs' %}">Go to Jobs</a></p>
+  <div class="feature-table-scroll booking-table">
+    <table class="feature-table" aria-label="Leads">
+      <thead><tr><th>Submitted</th><th>Lead</th><th>Status</th></tr></thead>
+      <tbody>
+      {% for lead in page %}
+      <tr><td>{{ lead.created_at }}</td><td><div class="feature-prewrap">{{ lead.text }}</div>{% if lead.gmail_reference_id %}<small>Gmail Search</small>{% endif %}</td>
+        <td>{% if lead.processed_run_id %}<a href="{% url 'booking:research_run' lead.processed_run_id %}">Researched</a>{% elif lead.processed_at %}Researched{% else %}Queued{% endif %}</td></tr>
+      {% empty %}<tr><td colspan="3">No leads yet.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if page.has_other_pages %}
+  <p>{% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">Previous</a> · {% endif %}
+    Page {{ page.number }} of {{ page.paginator.num_pages }}
+    {% if page.has_next %} · <a href="?page={{ page.next_page_number }}">Next</a>{% endif %}</p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,9 +1,10 @@
 from django.urls import path
 from . import views, connection_views, coordinate_views, gmail_views, record_views, research_views, outreach_views, publication_views
-from . import gig_views, scheduled_gig_views
+from . import gig_views, lead_views, scheduled_gig_views
 
 app_name = 'booking'
 urlpatterns = [
+    path('leads/', lead_views.leads, name='leads'),
     path('locations/', record_views.directory, {'kind': 'locations'}, name='locations'),
     path('locations/<int:record_id>/', record_views.record_detail, {'kind': 'locations'}, name='location_detail'),
     path('locations/<int:record_id>/coordinates/', coordinate_views.coordinates, name='location_coordinates'),

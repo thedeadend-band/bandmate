@@ -14,11 +14,12 @@
 </td><td>{{ kind.label }}<br><small>{{ description }}</small>{% if active %}<p>In progress</p>{% endif %}
 </td></tr>
 {% else %}
-<tr><td><button class="btn btn-secondary" type="submit" form="booking-job-{{ kind.value }}" aria-label="Start {{ kind.label }}"{% if active %} disabled{% endif %}><span aria-hidden="true">▶</span></button></td>
+<tr><td><button class="btn btn-secondary" type="submit" form="booking-job-{{ kind.value }}" aria-label="Start {{ kind.label }}"{% if active or kind.value == 'ai_leads' and not has_queued_leads %} disabled{% endif %}><span aria-hidden="true">▶</span></button></td>
 <td>{{ kind.label }}<br><small>{{ description }}</small>
 <form id="booking-job-{{ kind.value }}" method="post" action="{% url 'booking:research_preview' kind.value %}" class="feature-actions">
 {% csrf_token %}
 {% if active %}<span>In progress</span>{% endif %}
+{% if kind.value == 'ai_leads' and not active and not has_queued_leads %}<span>No queued leads. <a href="{% url 'booking:leads' %}">Add a lead</a></span>{% endif %}
 {% if result_label and not active %}
 <label>Target {{ result_label }} <input type="number" name="target" min="1" max="{{ max_target_results }}" placeholder="Optional" class="form-input" style="width: 6.5rem;"></label>
 {% endif %}
@@ -28,12 +29,12 @@
 {% endfor %}
 </tbody></table></div>
 <h2>Automated Runs</h2>
-<p>Peer Search → Location Search → Opportunity Search. Each search gets one third of the run limit. Targets are rounded down to fit whole requests.</p>
+<p>Lead Search (when leads are queued) → Peer Search → Location Search → Opportunity Search. The run limit is split equally among these searches. Targets are rounded down to fit whole requests.</p>
 {% if automation and automation.enabled %}
 <p>Every {{ automation.interval_days }} day{{ automation.interval_days|pluralize }} · Next run <time data-automation-next-run datetime="{{ automation.next_due|date:'c' }}">{{ automation.next_due }} UTC</time> · Limit ${{ automation.budget_usd }}</p>
 {% else %}<p>Automation is off.</p>{% endif %}
 {% if latest_cycle %}<p>Latest automated run · {{ latest_cycle.status|capfirst }} · Target {{ latest_cycle.target }} per search{% if latest_cycle.current_run_id %} · <a href="{% url 'booking:research_run' latest_cycle.current_run_id %}">{{ latest_cycle.current_run.get_kind_display }}</a>{% endif %}</p>{% endif %}
-{% if automation.last_error %}<p role="status">{{ automation.last_error }}</p>{% endif %}
+{% if automation.last_error %}<p role="status">{% if automation.last_error == 'budget_too_low_for_leads' %}The run limit must cover at least one lead and one request for each of the other searches.{% else %}{{ automation.last_error }}{% endif %}</p>{% endif %}
 {% if automation_form %}
 <form method="post" class="wiz-form" data-automation-settings>
   {% csrf_token %}{% include "player/feature_form_fields.html" with form=automation_form %}

@@ -7,7 +7,7 @@ from django.core.validators import validate_email
 from django.db import transaction
 from django.utils import timezone
 from calendar_integrations.services.google import ProviderError
-from booking.models import (BookingResearchRun, BookingGmailConnection, BookingConversationReference,
+from booking.models import (BookingResearchRun, BookingGmailConnection, BookingConversationReference, BookingLead,
     BookingCandidate, BookingEvidence)
 from .connections import authorized
 from .records import digest, SuppressionIndex, lock_band
@@ -193,6 +193,7 @@ def purge_messages(group, *, expired_only=False, source_keys=None):
     if source_keys is not None:
         rows = rows.filter(source_key__in=source_keys)
     keys = list(rows.values_list('source_key', flat=True))
+    BookingLead.objects.filter(group=group, gmail_reference__in=rows).delete()
     # Keep only content-free hashes to prevent a later scheduled scan from
     # resurrecting deleted mail. Human-reviewed records remain separate.
     rows.update(message_id='', thread_id='', subject='', excerpt='', correspondents=[], sent_at=None, purged=True)

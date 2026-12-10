@@ -12,6 +12,8 @@ def booking_context(request):
         section = 'locations'
     elif kind == 'contacts' or name.startswith('contact'):
         section = 'contacts'
+    elif name == 'leads':
+        section = 'leads'
     elif kind in ('artists', 'artist_gigs'):
         section = 'comparisons'
     elif kind == 'opportunities' or name in ('gigs', 'gig', 'publication', 'rehearsal_new', 'rehearsal_edit'):

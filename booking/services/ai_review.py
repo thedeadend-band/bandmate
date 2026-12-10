@@ -121,6 +121,19 @@ def checked_save(form_class, model, group, actor, data, index, candidate):
     return record
 
 
+def promote_contact_only(candidate, actor):
+    data = candidate.proposed
+    contact = data.get('contact')
+    if data.get('kind') != 'location' or not contact or not contact.get('name'):
+        raise ValidationError('This location suggestion has no contact to save.')
+    index = SuppressionIndex(candidate.group)
+    proposal = {'kind': 'contact', 'name': contact['name'], 'contact': contact}
+    source = candidate.source_ref if candidate.source_type == 'ai_search' else ''
+    if proposal_is_blocked(index, proposal, source):
+        raise ValidationError('The suggested contact or its source is suppressed.')
+    checked_save(ContactForm, BookingContact, candidate.group, actor, contact, index, candidate)
+
+
 def promote(candidate, actor, *, contact_id='', contact_name='', contact_email='', event_date=''):
     """Called with the candidate's band locked in the enclosing transaction."""
     from datetime import date

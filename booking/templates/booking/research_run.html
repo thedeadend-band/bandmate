@@ -1,7 +1,7 @@
 {% extends "player/base.html" %}
 {% block title %}Research run – Booking{% endblock %}
 {% block content %}<div class="wiz-content feature-content">
-<h1 class="page-title">{{ run.get_kind_display }}</h1><p>Status: <strong>{{ run.status }}</strong>. {% if run.scope.cities %}Cities searched: {{ run.processed }} of {{ run.scope.cities|length }}.{% else %}Processed: {{ run.processed }}.{% endif %}{% if run.last_error_code %} {{ run.last_error_code }}{% endif %}</p>
+<h1 class="page-title">{{ run.get_kind_display }}</h1><p>Status: <strong>{{ run.status }}</strong>. {% if run.kind == 'ai_leads' %}Leads researched {{ run.processed }} of {{ run.scope.lead_ids|length }}.{% elif run.scope.cities %}Cities searched: {{ run.processed }} of {{ run.scope.cities|length }}.{% else %}Processed: {{ run.processed }}.{% endif %}{% if run.last_error_code %} {{ run.last_error_code }}{% endif %}</p>
 {% if run.last_error_code == 'ai_output_token_limit' %}
 <p role="status">OpenAI reached this run’s output limit of {{ run.scope.max_output_tokens }} tokens.</p>
 {% if gmail_limit_recovery %}
@@ -35,7 +35,13 @@
 <h2>Search scope</h2>
 {% if run.kind == 'ai_gmail' %}
 <p>Analyze inbox and sent messages in {{ run.scope.mailbox }} up to the time this preview was created. OpenAI receives each message’s subject, correspondents and up to 12,000 characters of text, subject to the token limit. Attachments are excluded. BandMate retains short evidence and mailbox references for {{ run.scope.retention_days }} days. The run can pause until the daily budget resets.</p>
+{% if run.scope.collect_opportunity_leads %}<p>Named booking inquiries and invitations can add a lead to <a href="{% url 'booking:leads' %}">Booking · Leads</a>. BandMate checks retained emails once for this purpose, including emails already analyzed for contacts and locations. Lead Search can later use the event name and organizer domain to find public booking details.</p>{% endif %}
 <p>Maximum output per email {{ run.scope.max_output_tokens }} tokens.</p>
+{% elif run.kind == 'ai_leads' %}
+<p>Research {{ run.scope.lead_ids|length }} queued lead{{ run.scope.lead_ids|length|pluralize }} with public web search. BandMate sends each lead’s text to OpenAI and saves supported suggestions for Review. The maximum estimated cost for this run is ${{ run.scope.total_maximum_usd }}.</p>
+{% if approved_leads %}
+<ul>{% for lead in approved_leads %}<li class="feature-prewrap">{{ lead.text }}</li>{% endfor %}</ul>
+{% endif %}
 {% elif run.kind == 'ai_url' %}
 <p>Public URL <strong>{{ run.scope.url }}</strong></p>
 <p>BandMate sends up to 12,000 characters of text and page evidence to OpenAI. Up to four suggestions enter Review.</p>
@@ -52,7 +58,7 @@
 <p>Target {{ run.scope.result_target }} {{ run.scope.result_label }} · Up to {{ run.scope.request_limit }} search requests · Maximum estimated total ${{ run.scope.total_maximum_usd }}.</p>
 <p>Estimated cost per {{ result_type }} at the target ${{ run.scope.per_result_estimate }}. The search may find fewer results. OpenAI charges for the requests it runs.</p>
 <p>Model {{ run.scope.model }}</p>
-{% else %}<p>Model {{ run.scope.model }} · Reserved estimate per {% if run.kind == 'ai_gmail' %}message{% elif run.scope.cities %}city{% else %}search{% endif %} ${{ run.scope.maximum_usd }}</p>{% endif %}
+{% else %}<p>Model {{ run.scope.model }} · Reserved estimate per {% if run.kind == 'ai_gmail' %}message{% elif run.kind == 'ai_leads' %}lead{% elif run.scope.cities %}city{% else %}search{% endif %} ${{ run.scope.maximum_usd }}</p>{% endif %}
 {% if run.status == 'queued' and run.last_error_code == 'daily_budget_paused' %}<p role="status">Daily AI request limit reached. This run will resume after the next UTC budget reset.</p>{% endif %}
 {% if run.status == 'queued' and run.last_error_code == 'monthly_budget_paused' %}<p role="status">Monthly AI budget reached. This run will resume at the next monthly UTC reset.</p>{% endif %}
 {% else %}<p>Public URL: {{ run.scope.url }}</p><p>At most 1 MB of public HTML/JSON is read, subject to robots and address checks. Up to 20 structured event candidates or one page lead enter review. No AI processing.</p>{% endif %}
