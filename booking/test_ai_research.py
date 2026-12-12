@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -157,6 +158,88 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(BookingLead.objects.filter(processed_at__isnull=True).count(), 2)
         self.assertIsNone(later.processed_at)
         self.assertContains(self.client.get(url), 'Researched')
+
+    def upload_export(self, name, body, destination):
+        return self.client.post(reverse('booking:leads'), {'action': 'import', 'destination': destination,
+            'export': SimpleUploadedFile(name, body.encode())}, follow=True)
+
+    def test_import_sourced_leads_into_review_without_ai(self):
+        self.config.ai_enabled = False
+        self.config.save()
+        rows = [{'id': 'pavilion', 'name': 'Pavilion Nights', 'kind': 'series', 'city': 'Lakewood',
+            'organizer': 'Lakewood Parks', 'official_url': SOURCE, 'season': 2027, 'status': 'open',
+            'apply_url': 'mailto:parks@city.example', 'deadline_on': '2027-03-01',
+            'event_start': '2027-06-10', 'event_end': '2027-06-11'},
+            {'id': 'fair', 'name': 'County Fair', 'kind': 'fair', 'status': 'outreach', 'official_url': SOURCE,
+             'organizer': 'Fair Board', 'research_note': 'Ask about their outdoor stage.'}]
+        result = self.upload_export('dot.json', json.dumps({'leads': rows}), 'review')
+        self.assertContains(result, '2 added to Review.')
+        self.assertFalse(BookingLocation.objects.exists())
+        self.assertFalse(BookingJob.objects.exists())
+        opportunity = BookingCandidate.objects.get(title='Pavilion Nights')
+        self.assertEqual(opportunity.proposed['kind'], 'opportunity')
+        self.assertNotIn('event_date', opportunity.proposed)
+        self.assertNotIn('deadline', opportunity.proposed)
+        self.assertContains(self.client.get(reverse('booking:research')), 'Accept Pavilion Nights')
+        self.assertContains(self.client.get(reverse('booking:candidate', args=[opportunity.pk])), 'Open web source')
+        rows[0]['deadline_excerpt'] = 'Apply by March 1 for the 2027 concerts.'
+        self.assertContains(self.upload_export('updated.json', json.dumps(rows), 'review'), '1 pending suggestions updated.')
+        opportunity.refresh_from_db()
+        self.assertEqual(opportunity.proposed['deadline'], '2027-03-01')
+        self.assertEqual(self.confirm(opportunity).status_code, 302)
+        saved = BookingOpportunity.objects.get()
+        self.assertEqual(saved.contact.email, 'parks@city.example')
+        self.assertEqual(saved.venue.location_type, 'concert_series')
+        location = BookingCandidate.objects.get(title='County Fair')
+        self.assertEqual(self.confirm(location).status_code, 302)
+        self.assertContains(self.upload_export('again.json', json.dumps(rows), 'review'), '2 duplicates skipped.')
+        self.assertEqual(BookingCandidate.objects.count(), 2)
+        self.assertEqual(BookingResearchRun.objects.count(), 1)
+
+    def test_invalid_import_rolls_back_and_suppressed_sources_are_skipped(self):
+        from .models import BookingSuppression
+        header = 'name,kind,official_url\n'
+        row = 'First Event,event,' + SOURCE + '\n'
+        result = self.upload_export('bad.csv', header + row + 'Another Event,event,javascript:alert(1)', 'review')
+        self.assertContains(result, 'Row 2')
+        self.assertFalse(BookingCandidate.objects.exists())
+        self.assertFalse(BookingResearchRun.objects.exists())
+        BookingSuppression.objects.create(group=self.group, kind='domain', value='festival.example')
+        self.assertContains(self.upload_export('blocked.csv', header + row, 'review'), '1 suppressed.')
+        self.assertFalse(BookingCandidate.objects.exists())
+
+    def test_research_queue_csv_and_json_are_idempotent_within_band(self):
+        csv_data = '\ufeffname,notes\r\nHarbor Fest,"Local music, outdoor stage"\r\n'
+        self.assertContains(self.upload_export('dot.csv', csv_data, 'queue'), '1 lead queued.')
+        lead = BookingLead.objects.get()
+        self.assertIn('Local music, outdoor stage', lead.text)
+        lead.processed_at = timezone.now()
+        lead.save()
+        row = {'notes': 'Local music, outdoor stage', 'name': 'Harbor Fest'}
+        self.assertContains(self.upload_export('dot.json', json.dumps([row, row]), 'queue'), '2 duplicate rows skipped.')
+        self.assertEqual(BookingLead.objects.count(), 1)
+
+    def test_scheduled_research_rotates_after_completed_requests(self):
+        from .services.ai_research import scheduled_search_plan
+        self.user.is_staff = True
+        self.user.save()
+        form = {'enabled': 'on', 'budget_usd': '0.95', 'interval_days': 7,
+            'research_brief': 'Look for regional fair lineups featuring cover bands.'}
+        self.assertRedirects(self.client.post(reverse('booking:jobs'), form), reverse('booking:jobs'))
+        self.assertEqual(enqueue_due(), 1)
+        run = BookingResearchRun.objects.get()
+        self.assertEqual(run.scope['research_brief'], form['research_brief'])
+        first = run.scope['search_plan'][0]
+        self.assertTrue(first['places'])
+        with patch('booking.services.ai_research.http_json', side_effect=self.response([])) as http:
+            process_batch(review_ai=True)
+        payload = json.loads(http.call_args.kwargs['body']['input'])
+        self.assertEqual(payload['research_brief'], form['research_brief'])
+        self.assertEqual(payload['research_focus'], first)
+        next_plan = scheduled_search_plan(self.group, run.kind, run.scope, form['research_brief'])
+        self.assertEqual(next_plan['research_offset'], 1)
+        self.assertNotEqual(next_plan['search_plan'][0]['source_type'], first['source_type'])
+        self.assertNotEqual(next_plan['search_plan'][0]['places'], first['places'])
 
     def test_automation_researches_leads_first_within_its_share(self):
         self.user.is_staff = True

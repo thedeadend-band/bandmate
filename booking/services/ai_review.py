@@ -128,7 +128,7 @@ def promote_contact_only(candidate, actor):
         raise ValidationError('This location suggestion has no contact to save.')
     index = SuppressionIndex(candidate.group)
     proposal = {'kind': 'contact', 'name': contact['name'], 'contact': contact}
-    source = candidate.source_ref if candidate.source_type == 'ai_search' else ''
+    source = candidate.source_ref if candidate.source_type in ('ai_search', 'lead_import') else ''
     if proposal_is_blocked(index, proposal, source):
         raise ValidationError('The suggested contact or its source is suppressed.')
     checked_save(ContactForm, BookingContact, candidate.group, actor, contact, index, candidate)
@@ -140,7 +140,7 @@ def promote(candidate, actor, *, contact_id='', contact_name='', contact_email='
 
     group, data = candidate.group, candidate.proposed
     index = SuppressionIndex(group)
-    if proposal_is_blocked(index, data, candidate.source_ref if candidate.source_type == 'ai_search' else ''):
+    if proposal_is_blocked(index, data, candidate.source_ref if candidate.source_type in ('ai_search', 'lead_import') else ''):
         raise ValidationError('A source or linked record is suppressed.')
     kind = data['kind']
     if kind == 'peer':
@@ -185,7 +185,7 @@ def promote(candidate, actor, *, contact_id='', contact_name='', contact_email='
         raise ValidationError('The event date must match the proposed booking year.')
     dates = {'verified_deadline': data.get('deadline', ''), 'application_open_date': data.get('application_open_date', '')}
     lead = {**data, **dates, 'venue': locations[0].pk, 'event_date': performance_date, 'event_year': performance_date.year,
-        'stage': BookingOpportunity.Stage.DISCOVERED, 'priority': 2, 'response_status': 'unknown'}
+        'stage': BookingOpportunity.Stage.DISCOVERED, 'priority': data.get('priority', 2), 'response_status': 'unknown'}
     if any(dates.values()):
         lead.update(deadline_source=data.get('deadline_source') or candidate.source_ref,
             deadline_excerpt=data.get('deadline_excerpt') or candidate.excerpt)

@@ -2,7 +2,7 @@ const schedule = document.querySelector('[data-automation-settings]');
 if (schedule) {
     const enabled = schedule.elements.namedItem('enabled');
     const nextDue = schedule.elements.namedItem('next_due');
-    const fields = ['interval_days', 'next_due', 'budget_usd'];
+    const fields = ['interval_days', 'next_due', 'budget_usd', 'research_brief'];
     schedule.elements.namedItem('browser_timezone').value = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
 
     function localMinute(date) {

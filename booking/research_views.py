@@ -37,7 +37,7 @@ def research(request):
     candidates = [c for c in BookingCandidate.objects.filter(group=request.active_group, status='pending').select_related('run').order_by('-created_at')
         if not index.blocks_proposal(c.proposed, title=c.title)
         and (not c.proposed.get('kind') or not proposal_is_blocked(index, c.proposed,
-            c.source_ref if c.source_type == 'ai_search' else ''))]
+            c.source_ref if c.source_type in ('ai_search', 'lead_import') else ''))]
     from django.core.paginator import Paginator
     page = Paginator(candidates, 30).get_page(request.GET.get('page'))
     review_sections = [(label, [candidate for candidate in page if candidate.proposed.get('kind', '') == kind],
@@ -45,7 +45,7 @@ def research(request):
         for kind, label in [('peer', 'Peers'), ('location', 'Locations'), ('contact', 'Contacts'),
                             ('opportunity', 'Opportunities'), ('', 'Other sources')]]
     return render(request, 'booking/research.html', {'nav_active': 'booking',
-        'page': page, 'review_sections': review_sections, 'ai_research_kinds': AI_RESEARCH_KINDS})
+        'page': page, 'review_sections': review_sections, 'structured_review_kinds': (*AI_RESEARCH_KINDS, 'lead_import')})
 
 
 @login_required
@@ -58,7 +58,7 @@ def jobs(request):
     form = None
     if can_schedule:
         initial = {field: getattr(schedule, field) for field in (
-            'enabled', 'interval_days', 'next_due', 'budget_usd',
+            'enabled', 'interval_days', 'next_due', 'budget_usd', 'research_brief',
         )} if schedule else {}
         form = AutomationForm(request.POST if request.method == 'POST' else None, initial=initial)
     if request.method == 'POST':
@@ -81,7 +81,7 @@ def jobs(request):
                 if not form.errors:
                     values = {'enabled': data['enabled'], 'actor': request.user, 'last_error': ''}
                     if data['enabled']:
-                        values.update(interval_days=data['interval_days'], budget_usd=data['budget_usd'],
+                        values.update(interval_days=data['interval_days'], budget_usd=data['budget_usd'], research_brief=data['research_brief'],
                             next_due=data['next_due'] or timezone.now())
                     saved, _ = BookingAISchedule.objects.update_or_create(group=group, defaults=values)
                     if not saved.enabled:
@@ -294,7 +294,7 @@ def review(request, candidate_id):
     candidate = get_object_or_404(BookingCandidate, pk=candidate_id, group=request.active_group)
     if candidate.status == 'purged':
         raise Http404
-    if candidate.run.kind in AI_RESEARCH_KINDS:
+    if candidate.run.kind in (*AI_RESEARCH_KINDS, 'lead_import'):
         return review_ai_candidate(request, candidate)
     if candidate.source_type == 'geocode':
         from .models import BookingLocation

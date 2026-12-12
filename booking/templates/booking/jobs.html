@@ -29,7 +29,7 @@
 {% endfor %}
 </tbody></table></div>
 <h2>Automated Runs</h2>
-<p>Lead Search (when leads are queued) → Peer Search → Location Search → Opportunity Search. The run limit is split equally among these searches. Targets are rounded down to fit whole requests.</p>
+<p>Lead Search (when leads are queued) → Peer Search → Location Search → Opportunity Search. The run limit is split equally among these searches. Scheduled searches rotate through local source types and nearby towns within the run budget.</p>
 {% if automation and automation.enabled %}
 <p>Every {{ automation.interval_days }} day{{ automation.interval_days|pluralize }} · Next run {% local_timestamp automation.next_due %} · Limit ${{ automation.budget_usd }}</p>
 {% else %}<p>Automation is off.</p>{% endif %}
@@ -41,7 +41,7 @@
   <button type="submit" class="btn btn-add">Save automated schedule</button>
 </form>
 {% endif %}
-<script defer src="{% static 'booking/automation_settings.js' %}?v=2"></script>
+<script defer src="{% static 'booking/automation_settings.js' %}?v=3"></script>
 <h2>Recent runs</h2>
 <div class="feature-table-scroll booking-table"><table class="feature-table" aria-label="Recent runs">
 <thead><tr><th>Research job</th><th>Started</th><th>Status</th></tr></thead>

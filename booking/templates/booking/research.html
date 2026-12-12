@@ -19,7 +19,7 @@
         <tr>
           <td>
             <a href="{{ candidate_url }}">{{ candidate.title }}</a>
-            {% if show_actions and candidate.run.kind in ai_research_kinds %}
+            {% if show_actions and candidate.run.kind in structured_review_kinds %}
               <span class="review-row-status" data-review-status role="status"></span>
               <a href="{{ candidate_url }}" data-review-details hidden>Open suggestion</a>
             {% endif %}
@@ -27,7 +27,7 @@
           <td>{{ candidate.run.get_kind_display }}</td>
           <td>{% local_timestamp candidate.created_at %}</td>
           {% if show_actions %}
-            {% if candidate.run.kind in ai_research_kinds %}
+            {% if candidate.run.kind in structured_review_kinds %}
             <td>
               <form method="post" action="{{ candidate_url }}" id="review-{{ candidate.pk }}" data-review-form>
                 {% csrf_token %}

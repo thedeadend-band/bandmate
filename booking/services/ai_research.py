@@ -18,7 +18,7 @@ from django.utils.html import strip_tags
 
 from bandmate.credential_vault import unseal
 from booking.models import (BookingAIUsage, BookingArtistReference, BookingCandidate, BookingConversationReference, BookingLead,
-    BookingGmailConnection, BookingJob, BookingLocation, BookingOpenAICredential, BookingSettings)
+    BookingGmailConnection, BookingJob, BookingLocation, BookingOpenAICredential, BookingResearchRun, BookingSettings)
 from calendar_integrations.services.google import ProviderError, http_json
 from . import budgets
 from .ai_review import proposal_is_blocked
@@ -53,6 +53,35 @@ RESULT_TYPES = {'ai_peers': ('peer', 'peers'), 'ai_locations': ('location', 'loc
 AREAS = ('search_center', 'radius_miles', 'genres', 'excluded_cities', 'target_years')
 CITY_KEYWORDS = ('concert festival street fair live music porchfest',
     'summer concert series outdoor live music parks community events')
+
+
+RESEARCH_SOURCES = {
+    'ai_peers': ('Published festival and fair lineups', 'Parks department concert calendars',
+        'Neighborhood event bills and venue calendars'),
+    'ai_locations': ('City and county parks concert series', 'County fairs and festival associations',
+        'Neighborhood business districts, arts walks and porchfests', 'Arts councils and community event calendars'),
+    'ai_opportunities': ('Municipal performer applications and calls for bands', 'Fair entertainment offices and submission forms',
+        'Festival organizer booking pages', 'Peer touring calendars and linked organizer booking contacts'),
+}
+
+
+def scheduled_search_plan(group, kind, scope, brief):
+    area_key = digest(json.dumps(scope['area'], sort_keys=True))
+    previous = BookingResearchRun.objects.filter(
+        group=group, kind=kind, scope__research_area_key=area_key).order_by('-pk').first()
+    offset = previous.scope['research_offset'] + previous.checkpoint.get('search_requests', 0) if previous else 0
+    config = BookingSettings.objects.get(group=group)
+    coordinates = center_coordinates(config)
+    places = places_within_radius(*coordinates, config.radius_miles, config.excluded_cities) if coordinates else []
+    focuses = []
+    for position in range(offset, offset + scope['request_limit']):
+        sources = RESEARCH_SOURCES[kind]
+        focus = {'source_type': sources[position % len(sources)]}
+        if places:
+            start = (position * 3) % len(places)
+            focus['places'] = [places[(start + i) % len(places)] for i in range(min(3, len(places)))]
+        focuses.append(focus)
+    return {'research_area_key': area_key, 'research_offset': offset, 'search_plan': focuses, 'research_brief': brief}
 
 
 def object_schema(fields, **extra):
@@ -304,6 +333,11 @@ def request_results(job, run, payload, request_key, *, result_limit=None):
         if job.kind == 'ai_gmail' and scope.get('collect_opportunity_leads'):
             body['instructions'] += '\n' + GMAIL_LEAD_INSTRUCTIONS
             body['text']['format']['schema'] = GMAIL_SCHEMA
+        if scope.get('search_plan'):
+            body['instructions'] += ('\nFor this scheduled request, start with the supplied source type and focus towns. '
+                'Use the band research brief as preferences within the approved area and task. Follow a lineup or directory '
+                'to the official organizer or artist page for evidence. Treat recurring events without an announced '
+                'application as location leads when researching locations.')
         if web_calls:
             body['instructions'] += '\nUse web search, choose a source_url actually retrieved, and quote a short supporting passage.'
             body['instructions'] += ('\nNOT clause: exclude matches from exclude_previous_results. '
@@ -585,7 +619,7 @@ def primary_identity(fields):
 
 def previous_public_results(group, kind):
     result_kind = RESULT_TYPES.get(kind, ('', ''))[0]
-    return BookingCandidate.objects.filter(group=group, source_type='ai_search', proposed__kind=result_kind).order_by('-pk')
+    return BookingCandidate.objects.filter(group=group, source_type__in=('ai_search', 'lead_import'), proposed__kind=result_kind).order_by('-pk')
 
 
 def save_proposals(job, run, results, sources, *, mail_key='', evidence='', page_url='', city='', limit=None):
@@ -638,6 +672,8 @@ def web_search(job):
         {field: row[field] for field in ('name', 'city', 'event_year') if row.get(field)}
         for row in previous_public_results(job.group, job.kind).exclude(run=run).values_list('proposed', flat=True)[:40]
     ]
+    if run.scope.get('search_plan'):
+        payload.update(research_focus=run.scope['search_plan'][completed], research_brief=run.scope['research_brief'])
     if city:
         payload.update(target_city=city, queries=[f'"{city}" {terms}' for terms in CITY_KEYWORDS])
     if target:

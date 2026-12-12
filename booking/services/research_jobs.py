@@ -29,6 +29,8 @@ def new_preview(group, actor, kind, scope, *, automation=None):
         generation = scope['credential_generation']
         if automation:
             scope['automation_cycle'] = automation.pk
+            if kind in ai_research.RESEARCH_SOURCES:
+                scope.update(ai_research.scheduled_search_plan(group, kind, scope, automation.schedule.research_brief))
         if kind == 'ai_gmail':
             mailbox_hash = digest(scope['mailbox'])
     if kind == 'ai_draft':

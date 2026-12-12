@@ -19,12 +19,15 @@ class AutomationForm(forms.Form):
         widget=forms.DateTimeInput(format='%Y-%m-%dT%H:%M', attrs={'type': 'datetime-local'}))
     budget_usd = forms.DecimalField(min_value=Decimal('0.01'), max_digits=8, decimal_places=2,
         label='Dollar limit per run (USD)', initial='1.00')
+    research_brief = forms.CharField(required=False, max_length=1500, label='Research brief',
+        widget=forms.Textarea(attrs={'rows': 3}), help_text='Describe the public sources, booking criteria, or events '
+        'to prioritize. BandMate sends this brief to OpenAI during scheduled peer, location, and opportunity searches.')
     browser_timezone = forms.CharField(required=False, widget=forms.HiddenInput)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         enabled = self.fields['enabled'].to_python(self['enabled'].value())
-        for name in ('interval_days', 'next_due', 'budget_usd'):
+        for name in ('interval_days', 'next_due', 'budget_usd', 'research_brief'):
             self.fields[name].disabled = not enabled
         if not self.is_bound and self.initial.get('next_due'):
             self.fields['next_due'].widget.attrs['data-scheduled-time'] = self.initial['next_due'].isoformat()

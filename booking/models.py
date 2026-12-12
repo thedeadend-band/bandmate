@@ -410,7 +410,7 @@ class BookingFollowUp(BandRecord):
 class BookingResearchRun(models.Model):
     group = models.ForeignKey('player.Group', on_delete=models.CASCADE)
     actor = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
-    kind = models.CharField(max_length=24, choices=BookingJob.Kind.choices)
+    kind = models.CharField(max_length=24, choices=[*BookingJob.Kind.choices, ('lead_import', 'Lead import')])
     request_key = models.UUIDField(default=uuid.uuid4, unique=True)
     job = models.OneToOneField(BookingJob, null=True, blank=True, on_delete=models.PROTECT)
     scope = models.JSONField(default=dict)
@@ -431,6 +431,7 @@ class BookingLead(models.Model):
     group = models.ForeignKey('player.Group', on_delete=models.CASCADE)
     submitted_by = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
     text = models.TextField(max_length=2000)
+    import_key = models.CharField(max_length=64, null=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     processed_at = models.DateTimeField(null=True, blank=True)
     processed_run = models.ForeignKey(BookingResearchRun, null=True, on_delete=models.SET_NULL)
@@ -438,6 +439,7 @@ class BookingLead(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=['group', 'processed_at', 'id'])]
+        constraints = [models.UniqueConstraint(fields=['group', 'import_key'], name='booking_lead_import_key')]
 
 
 class BookingConversationReference(models.Model):
@@ -492,6 +494,7 @@ class BookingAISchedule(models.Model):
     actor = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
     enabled = models.BooleanField(default=False)
     interval_days = models.PositiveIntegerField(default=7)
+    research_brief = models.TextField(max_length=1500, blank=True)
     next_due = models.DateTimeField(default=timezone.now)
     budget_usd = models.DecimalField(max_digits=8, decimal_places=2, default=1)
     last_error = models.CharField(max_length=80, blank=True)

@@ -9,13 +9,25 @@
     {% csrf_token %}{% include 'player/feature_form_fields.html' %}
     <button class="btn btn-add" type="submit">Add lead</button>
   </form>
+  <h2>Import leads</h2>
+  {% for message in messages %}{% if 'lead-import' in message.tags %}<p role="status">{{ message }} <a href="{% url 'booking:research' %}">Open Review</a></p>{% endif %}{% endfor %}
+  <p>Import up to 1,000 public leads from Dot or another source. Send sourced events to Review for confirmation, or queue tips for the next Lead Search.</p>
+  <details><summary>Export format</summary>
+    <p>Use UTF-8 CSV with a header, a JSON array, or a JSON object with a leads or results array. Each row can contain up to 2,000 characters.</p>
+    <p>For Review, include name, official_url and kind (venue, festival, fair, series, event or other). Include a stable id and season so repeat imports can update pending suggestions and skip reviewed records. Other useful fields are city, state, address, venue, organizer, contact_name_or_role, contact_email, contact_phone, status, apply_url, opens_on, deadline_on, event_start, event_end, research_note, support_url and checked_on. Rows marked open, open_window, rolling, upcoming, or upcoming_window with a season and an application link or deadline enter Review as opportunities. Other rows enter as locations. Use YYYY-MM-DD dates. Include performance_date when a particular day is available for the band. To propose verified application dates, include deadline_source and deadline_excerpt with the exact passage from the organizer.</p>
+    <p>For the research queue, use one tip or record per row. BandMate sends queued text to OpenAI when Lead Search runs.</p>
+  </details>
+  <form method="post" enctype="multipart/form-data" class="wiz-form">
+    {% csrf_token %}{% include 'player/feature_form_fields.html' with form=import_form %}
+    <button type="submit" name="action" value="import" class="btn btn-add">Import leads</button>
+  </form>
   <p>{{ queued_count }} queued · <a href="{% url 'booking:jobs' %}">Go to Jobs</a></p>
   <div class="feature-table-scroll booking-table">
     <table class="feature-table" aria-label="Leads">
       <thead><tr><th>Submitted</th><th>Lead</th><th>Status</th></tr></thead>
       <tbody>
       {% for lead in page %}
-      <tr><td>{% local_timestamp lead.created_at %}</td><td><div class="feature-prewrap">{{ lead.text }}</div>{% if lead.gmail_reference_id %}<small>Gmail Search</small>{% endif %}</td>
+      <tr><td>{% local_timestamp lead.created_at %}</td><td><div class="feature-prewrap">{{ lead.text }}</div>{% if lead.import_key %}<small>File import</small>{% elif lead.gmail_reference_id %}<small>Gmail Search</small>{% endif %}</td>
         <td>{% if lead.processed_run_id %}<a href="{% url 'booking:research_run' lead.processed_run_id %}">Researched</a>{% elif lead.processed_at %}Researched{% else %}Queued{% endif %}</td></tr>
       {% empty %}<tr><td colspan="3">No leads yet.</td></tr>{% endfor %}
       </tbody>
