@@ -1,0 +1,29 @@
+{% if kind == 'artists' %}
+  {% if item.watchlist_group %}<p>Watchlist group · {{ item.watchlist_group }}</p>{% endif %}
+  {% if item.aliases %}<p>Aliases · {{ item.aliases }}</p>{% endif %}
+  {% if item.base_or_region %}<p>Base or region · {{ item.base_or_region }}</p>{% endif %}
+  {% if item.fit %}<p>Fit · {{ item.fit }}</p>{% endif %}
+  {% if item.schedule_url %}<p><a href="{{ item.schedule_url }}" rel="noopener noreferrer">Performance schedule</a></p>{% endif %}
+  {% if item.linked_master_lead_ids %}<p>Linked lead IDs · {{ item.linked_master_lead_ids }}</p>{% endif %}
+  {% if item.pending_lead_ids %}<p>Awaiting location approval · {{ item.pending_lead_ids|join:", " }}</p>{% endif %}
+{% elif kind == 'locations' %}
+  {% if item.host_site %}<p>Venue / host site · {{ item.host_site }}</p>{% endif %}
+  {% if item.county %}<p>County · {{ item.county }}</p>{% endif %}
+  {% if item.region %}<p>Region · {{ item.region }}</p>{% endif %}
+  {% if item.capacity != None %}<p>Capacity · {{ item.capacity }}</p>{% endif %}
+  {% if item.reported_genres %}<p>Reported genres · {{ item.reported_genres }}</p>{% endif %}
+  {% if item.address_original %}<p>Original address · {{ item.address_original }}</p>{% endif %}
+  {% if item.geocoded_address %}<p>Geocoded address · {{ item.geocoded_address }}</p>{% endif %}
+  {% if item.address_status %}<p>Address verification status · {{ item.address_status }}</p>{% endif %}
+{% elif kind == 'contacts' %}
+  {% if item.contact_preference %}<p>Contact preference · {{ item.get_contact_preference_display|default:item.contact_preference }}</p>{% endif %}
+  <div class="feature-actions">
+    {% if item.booking_form %}<a href="{{ item.booking_form }}" rel="noopener noreferrer">Booking form</a>{% endif %}
+    {% if item.contact_form %}<a href="{{ item.contact_form }}" rel="noopener noreferrer">Contact form</a>{% endif %}
+    {% if item.facebook %}<a href="{{ item.facebook }}" rel="noopener noreferrer">Facebook</a>{% endif %}
+    {% if item.instagram %}<a href="{{ item.instagram }}" rel="noopener noreferrer">Instagram</a>{% endif %}
+    {% if item.email_source_url %}<a href="{{ item.email_source_url }}" rel="noopener noreferrer">Email source</a>{% endif %}
+    {% if item.phone_source_url %}<a href="{{ item.phone_source_url }}" rel="noopener noreferrer">Phone source</a>{% endif %}
+  </div>
+{% endif %}
+{% if item.checked_on %}<p>Last checked · {{ item.checked_on }}</p>{% endif %}

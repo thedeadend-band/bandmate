@@ -66,8 +66,10 @@ class SuppressionIndex:
             if row.active or row.do_not_contact:
                 self.contact.add((row.kind, row.value))
         self.aliases = {}
-        for row in BookingIdentityAlias.objects.filter(group=group):
-            self.aliases.setdefault(row.identity, set()).add((row.kind, row.value))
+        if self.contact:
+            aliases = BookingIdentityAlias.objects.filter(group=group).values_list('identity', 'kind', 'value')
+            for identity, kind, value in aliases:
+                self.aliases.setdefault(identity, set()).add((kind, value))
 
     def record_keys(self, record):
         keys = direct_keys(record) | self.aliases.get(record.identity, set())
@@ -183,7 +185,8 @@ def save_record(form, actor, group, revision=None, *, source=None, update_contac
     if source:
         BookingEvidence.objects.create(group=group, record_identity=record.identity, field_name='discovery',
             source_type=source.source_type, source_ref=source.source_ref, excerpt=source.excerpt,
-            content_hash=source.content_hash, confidence='human_reviewed', event_year=getattr(record, 'event_year', None))
+            content_hash=source.content_hash, confidence='human_reviewed', event_year=getattr(record, 'event_year', None),
+            import_fields=source.proposed.get('import_fields', {}) if source.source_type == 'lead_import' else {})
     audit(group, actor, 'booking.record.saved', record.identity, new=record._meta.model_name)
     if isinstance(record, BookingLocation):
         from .coordinates import queue_if_available
@@ -220,6 +223,17 @@ def merge_records(group, actor, kind, source_id, target_id):
                 if not target_link:
                     set_location_contact(target, source_link.contact)
                 source_link.delete()
+    if model == BookingArtistReference:
+        target.locations.add(*source.locations.filter(group=group))
+        target.pending_lead_ids = sorted(set(target.pending_lead_ids + source.pending_lead_ids))
+        target.save(update_fields=['pending_lead_ids'])
+        source.locations.clear()
+    elif model == BookingLocation:
+        target.peers.add(*source.peers.filter(group=group))
+        source.peers.clear()
+        if source.lead_id and not target.lead_id:
+            target.lead_id = source.lead_id
+            target.save(update_fields=['lead_id'])
     for other in RECORDS.values():
         for field in other._meta.fields:
             if field.many_to_one and field.related_model == model:

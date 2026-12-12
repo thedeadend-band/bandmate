@@ -24,32 +24,37 @@
   <label>Stage <select name="stage" class="form-input"><option value="">All stages</option>{% for value,label in stage_choices %}<option value="{{ value }}"{% if request.GET.stage == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
   <label><input type="checkbox" name="local_only" value="yes"{% if request.GET.local_only == 'yes' %} checked{% endif %}> Within booking area</label>
   {% endif %}
+  {% include "booking/distance_filter.html" %}
   <button class="btn btn-secondary">Filter</button>
 </form>
 {% if kind == 'locations' %}{% include "booking/location_map.html" %}{% endif %}
 <div class="feature-table-scroll booking-table"><table class="feature-table">
 <thead><tr><th>Name</th>
-{% if kind == 'contacts' %}<th>Email</th><th>Phone</th>
-{% elif kind == 'locations' %}<th>Type</th><th>Address</th><th>City / state</th>
+{% if kind == 'contacts' %}<th>Email</th><th>Phone</th><th>Preference</th>
+{% elif kind == 'locations' %}<th>Type</th><th>Address</th><th>City / state</th><th>Capacity</th>
 {% elif kind == "opportunities" %}<th>Location</th><th>Contact</th>
+{% elif kind == 'artists' %}<th>Base or region</th><th>Watchlist group</th><th>Schedule</th>
 {% else %}<th>City</th>{% endif %}
 {% if kind == 'opportunities' %}<th>Year / stage</th><th>Dates</th>{% endif %}
+{% if home_configured %}<th>{% if kind == 'contacts' or kind == 'artists' %}Nearest location{% else %}From home{% endif %}</th>{% endif %}
 </tr></thead>
 <tbody>
 {% for record in page %}
 <tr><td><a href="{% if kind == 'contacts' %}{% url 'booking:contact_detail' record.pk %}{% elif kind == 'locations' %}{% url 'booking:location_detail' record.pk %}{% else %}{% url 'booking:record_detail' kind record.pk %}{% endif %}">{{ record.name }}</a>{% if record.tags %}<br><small>{{ record.tags }}</small>{% endif %}</td>
-{% if kind == 'contacts' %}<td>{{ record.email|default:"—" }}</td><td>{{ record.phone|default:"—" }}</td>
-{% elif kind == 'locations' %}<td>{{ record.get_location_type_display }}</td><td>{{ record.address|default:"—" }}</td><td>{{ record.city }}{% if record.state %}{% if record.city %}, {% endif %}{{ record.state }}{% endif %}</td>
+{% if kind == 'contacts' %}<td>{{ record.email|default:"—" }}</td><td>{{ record.phone|default:"—" }}</td><td>{{ record.get_contact_preference_display|default:"—" }}</td>
+{% elif kind == 'locations' %}<td>{{ record.get_location_type_display }}</td><td>{{ record.address|default:"—" }}</td><td>{{ record.city }}{% if record.state %}{% if record.city %}, {% endif %}{{ record.state }}{% endif %}</td><td>{{ record.capacity|default_if_none:"—" }}</td>
 {% elif kind == 'opportunities' %}
 <td>{% if record.venue_id %}<a href="{% url 'booking:location_detail' record.venue_id %}">{{ record.venue.name }}</a>{% else %}—{% endif %}</td>
 <td>{% if record.contact_id %}<a href="{% url 'booking:contact_detail' record.contact_id %}">{{ record.contact.name }}</a>{% else %}—{% endif %}</td>
+{% elif kind == 'artists' %}<td>{{ record.base_or_region|default:record.city|default:"—" }}</td><td>{{ record.watchlist_group|default:"—" }}</td><td>{% if record.schedule_url %}<a href="{{ record.schedule_url }}" rel="noopener noreferrer">Schedule</a>{% else %}—{% endif %}</td>
 {% else %}<td>{{ record.city|default:"—" }}</td>{% endif %}
 {% if kind == 'opportunities' %}
 <td>{{ record.event_year }} · {{ record.get_stage_display }}<br>{{ record.get_priority_display }} priority
-<details><summary>Score: {{ record.ranking.score }}</summary>{% for reason in record.ranking.reasons %}<p>{{ reason }}</p>{% endfor %}{% if record.ranking.distance != None %}<p>{{ record.ranking.distance }} miles straight-line.</p>{% endif %}</details></td>
+<details><summary>Score: {{ record.ranking.score }}</summary>{% for reason in record.ranking.reasons %}<p>{{ reason }}</p>{% endfor %}{% if record.ranking.distance != None %}<p>{{ record.ranking.distance }} miles from the search center.</p>{% endif %}</details></td>
 <td>{{ record.event_date|default:"Date needed" }}<br>{% if record.verified_deadline %}Verified deadline: {{ record.verified_deadline }}{% else %}Deadline unknown{% endif %}</td>
-{% endif %}</tr>
-{% empty %}<tr><td colspan="5">No matching records.</td></tr>{% endfor %}
+{% endif %}
+{% if home_configured %}<td>{% if record.home_distance != None %}{{ record.home_distance|floatformat:1 }} mi{% else %}Unknown{% endif %}</td>{% endif %}</tr>
+{% empty %}<tr><td colspan="{% if kind == 'artist_gigs' %}2{% elif kind == 'opportunities' or kind == 'locations' %}5{% else %}4{% endif %}">No matching records.</td>{% if home_configured %}<td></td>{% endif %}</tr>{% endfor %}
 </tbody></table></div>
 {% include "booking/pagination.html" %}
 {% endblock %}

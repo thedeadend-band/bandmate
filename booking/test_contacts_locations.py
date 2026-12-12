@@ -5,7 +5,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from player.models import Group, GroupMembership
-from .models import BookingContact, BookingContactLocation, BookingEmailTemplate, BookingLocation, BookingOpportunity, BookingMembershipRole, BookingSettings
+from .models import BookingArtistReference, BookingContact, BookingContactLocation, BookingEmailTemplate, BookingLocation, BookingOpportunity, BookingMembershipRole, BookingSettings
 from .services.jobs import process_batch
 
 
@@ -51,6 +51,53 @@ class ContactLocationTests(TestCase):
         }])
         self.assertContains(response, 'No coordinates')
         self.assertNotContains(response, 'Foreign pin')
+
+    def test_home_base_is_per_band_and_validates_coordinate_pairs(self):
+        self.manager.is_staff = True
+        self.manager.save()
+        session = self.client.session
+        session['active_group_id'] = self.band.pk
+        session.save()
+        other = BookingSettings.objects.create(group=self.other)
+        url = reverse('admin_home')
+        self.assertContains(self.client.get(url), 'Band home base')
+        self.assertContains(self.client.post(url, {'action': 'home_base', 'home_longitude': '0'}),
+            'Enter both home coordinates')
+        self.assertContains(self.client.post(url, {'action': 'home_base', 'outreach_radius_miles': '20'}),
+            'Enter home coordinates')
+        response = self.client.post(url, {'action': 'home_base', 'home_latitude': '0',
+            'home_longitude': '-122.32', 'outreach_radius_miles': '0.01'})
+        self.assertRedirects(response, url + '#booking-home-base', fetch_redirect_response=False)
+        settings = BookingSettings.objects.get(group=self.band)
+        self.assertEqual(settings.home_latitude, 0)
+        self.assertEqual(str(settings.home_longitude), '-122.320000')
+        self.assertEqual(str(settings.outreach_radius_miles), '0.01')
+        self.assertIsNone(settings.search_latitude)
+        other.refresh_from_db()
+        self.assertIsNone(other.home_latitude)
+
+    def test_home_distance_filters_directories_and_map_using_nearest_link(self):
+        BookingSettings.objects.filter(group=self.band).update(home_latitude=0, home_longitude=0)
+        near = BookingLocation.objects.create(group=self.band, name='Nearby', latitude=1, longitude=0)
+        far = BookingLocation.objects.create(group=self.band, name='Far away', latitude=2, longitude=0)
+        BookingLocation.objects.create(group=self.band, name='Unmapped')
+        artist = BookingArtistReference.objects.create(group=self.band, name='River Band')
+        artist.locations.add(far, near)
+        contact = BookingContact.objects.create(group=self.band, name='Promoter')
+        for venue in [near, far]:
+            BookingContactLocation.objects.create(group=self.band, location=venue, contact=contact)
+            BookingOpportunity.objects.create(group=self.band, name=venue.name, venue=venue, contact=contact,
+                event_year=2027, event_date=date(2027, 7, 10))
+        for kind in ('locations', 'contacts', 'artists', 'opportunities'):
+            url = reverse('booking:directory', args=[kind])
+            page = self.client.get(url, {'miles': '70'})
+            self.assertContains(page, '69.1 mi')
+            self.assertEqual(len(page.context['page']), 1)
+            if kind == 'locations':
+                self.assertEqual([row['name'] for row in page.context['map_locations']], ['Nearby'])
+                self.assertContains(self.client.get(url), 'Unmapped')
+            self.assertContains(self.client.get(url, {'miles': '69'}), 'No matching records')
+            self.assertContains(self.client.get(url, {'miles': 'NaN'}), 'Enter a nonnegative distance')
 
     def test_connection_settings_require_a_site_admin_in_the_band(self):
         self.assertEqual(self.client.get(reverse('admin_home')).status_code, 404)
@@ -99,6 +146,8 @@ class ContactLocationTests(TestCase):
         location.refresh_from_db()
         self.assertEqual(location.revision, 2)
         self.assertIn('OpenCage', location.location_evidence)
+        self.assertEqual(location.geocoded_address, results[0]['name'])
+        self.assertIn('200 Dock St', location.address_original)
 
     def test_opportunity_contact_is_derived_and_updates_with_location(self):
         location = BookingLocation.objects.create(group=self.band, name='Stage')

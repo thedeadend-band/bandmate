@@ -18,7 +18,7 @@ from booking.models import (BookingJob, BookingOutreachMessage, BookingMailRead,
     BookingOpportunity, BookingConversationReference, BookingReply, BookingGmailConnection)
 from .connections import authorized, gmail_refresh_parameters, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
 from .records import lock_band, digest
-from .outreach import eligible, fingerprint
+from .outreach import eligible, fingerprint, OutreachDistanceError
 
 
 class GmailDelivery:
@@ -69,7 +69,7 @@ def send_gate(client, message):
     if message.expires_at <= timezone.now():
         raise ProviderError('send_approval_expired')
     draft = BookingDraft.objects.get(group=message.group, pk=message.draft_id)
-    eligible(draft)
+    eligible(draft, sending=True)
     from .outreach import snapshot
     if fingerprint(message.snapshot) != message.content_hash or snapshot(draft, message.mailbox) != message.snapshot:
         raise ProviderError('approved_content_changed')
@@ -197,6 +197,8 @@ def process_mail_job(job):
         {'gmail_send': send_once, 'gmail_reconcile': reconcile, 'gmail_replies': replies}[job.kind](job, message, client)
     except ProviderError as exc:
         code = exc.code
+    except OutreachDistanceError:
+        code = 'outreach_distance_limit'
     except (ValidationError, Http404, VaultUnavailable):
         code = 'authorization_or_content_changed'
     except Exception:

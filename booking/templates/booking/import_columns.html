@@ -1,0 +1,43 @@
+{% extends 'player/base.html' %}
+{% load static %}
+{% block title %}Booking · Import leads{% endblock %}
+{% block content %}
+<div class="section-header"><h1 class="page-title">Booking · Import leads</h1></div>
+<div class="feature-content">
+  <p><strong>{{ filename }}</strong> · {{ row_count }} row{{ row_count|pluralize }}</p>
+  {% if choices %}<h2>Optional columns</h2>{% endif %}
+  {% if destination == 'review' %}
+  {% if peer_file %}
+  <p>BandMate imports each peer’s ID, band name and artist website. Keep <strong>linked_master_lead_ids</strong> to link accepted peers and locations.</p>
+  {% else %}
+  <p>BandMate maps names, addresses, coordinates, contacts and application details automatically. A booking form can identify an opportunity when the application link is blank.</p>
+  {% endif %}
+  {% if choices %}<p>Selected columns populate the matching Booking fields. Other research is optional and appears under Imported details. Counts show rows with a value.</p>{% endif %}
+  {% else %}
+  <p>Choose which additional columns to send to OpenAI when Lead Search runs. Automated runs can process queued rows.</p>
+  {% endif %}
+  <form method="post" class="wiz-form" data-column-form>
+    {% csrf_token %}
+    <input type="hidden" name="preview" value="{{ preview }}">
+    {% if choices %}
+    <div class="feature-actions" data-column-controls hidden>
+      <button type="button" class="btn btn-secondary" data-select="all">Select all</button>
+      <button type="button" class="btn btn-secondary" data-select="none">Clear all</button>
+    </div>
+    {% for label, fields in choices.items %}
+    <fieldset>
+      <legend>{{ label }}</legend>
+      {% for column, count in fields %}
+      <label class="checkbox-label"><input type="checkbox" name="columns" value="{{ column }}"{% if column in preferred_columns or select_all %} checked{% endif %}> {{ column }} ({{ count }} row{{ count|pluralize }})</label>
+      {% endfor %}
+    </fieldset>
+    {% endfor %}
+    {% endif %}
+    <div class="feature-actions">
+      <button type="submit" name="action" value="confirm_import" class="btn btn-add">{% if destination == 'review' %}Import to Review{% else %}Queue for Lead Search{% endif %}</button>
+      <a href="{% url 'booking:leads' %}">Cancel</a>
+    </div>
+  </form>
+</div>
+{% if choices %}<script defer src="{% static 'booking/import_columns.js' %}"></script>{% endif %}
+{% endblock %}

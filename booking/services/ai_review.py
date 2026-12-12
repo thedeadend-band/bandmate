@@ -16,10 +16,11 @@ def suggested_contacts(data):
 def proposal_is_blocked(index, fields, source=''):
     locations = fields.get('locations', [])
     return (index.blocks_source(url=source) or index.blocks_proposal(fields)
-        or any(index.blocks_source(url=fields[key]) for key in ('application_url', 'deadline_source', 'fee_source_url') if fields.get(key))
+        or any(index.blocks_source(url=fields[key]) for key in ('application_url', 'deadline_source', 'fee_source_url', 'schedule_url') if fields.get(key))
         or any(index.blocks_source(url=contact.get('website', ''), name=contact.get('name', ''),
             emails=[contact['email']] if contact.get('email') else [])
-            or (contact.get('source_url') and index.blocks_source(url=contact['source_url']))
+            or any(index.blocks_source(url=contact[key]) for key in ('source_url', 'booking_form', 'contact_form',
+                'facebook', 'instagram', 'email_source_url', 'phone_source_url') if contact.get(key))
             for contact in suggested_contacts(fields))
         or any(index.blocks_proposal(location)
             or (location.get('location_source_url') and index.blocks_source(url=location['location_source_url']))
@@ -73,6 +74,8 @@ def fill_missing(form_class, existing, data):
         return None
     if isinstance(existing, BookingContact):
         current['locations'] = []
+    elif isinstance(existing, BookingArtistReference):
+        current['locations'] = list(existing.locations.values_list('pk', flat=True))
     return {**current, **updates}
 
 
@@ -105,6 +108,11 @@ def checked_save(form_class, model, group, actor, data, index, candidate):
             raise ValidationError('An existing record is archived or suppressed.')
         form_data = fill_missing(form_class, existing, data)
         if form_data is None:
+            if candidate and candidate.source_type == 'lead_import':
+                BookingEvidence.objects.get_or_create(group=group, record_identity=existing.identity,
+                    field_name='discovery', source_type=candidate.source_type, content_hash=candidate.content_hash,
+                    defaults={'source_ref': candidate.source_ref, 'excerpt': candidate.excerpt,
+                        'import_fields': candidate.proposed.get('import_fields', {})})
             save_support(existing, data, candidate)
             if isinstance(existing, BookingLocation):
                 from .coordinates import queue_if_available
@@ -119,6 +127,28 @@ def checked_save(form_class, model, group, actor, data, index, candidate):
         source=candidate, update_contact_locations=False)
     save_support(record, data, candidate)
     return record
+
+
+def link_peer_locations(peer, lead_ids):
+    # Either file can be accepted first. Only create links to approved records in this band.
+    ids = {value.strip() for value in lead_ids.split(';') if value.strip()}
+    matches = list(BookingLocation.objects.filter(group=peer.group, is_archived=False, lead_id__in=ids))
+    peer.locations.add(*matches)
+    peer.pending_lead_ids = sorted(ids - {row.lead_id for row in matches})
+    peer.save(update_fields=['pending_lead_ids'])
+
+
+def link_imported_location(location, lead_id):
+    if not location.lead_id:
+        location.lead_id = lead_id
+        location.save(update_fields=['lead_id'])
+    peers = BookingArtistReference.objects.filter(group=location.group, is_archived=False).exclude(pending_lead_ids=[])
+    for peer in peers:
+        if lead_id in peer.pending_lead_ids:
+            peer.locations.add(location)
+            peer.pending_lead_ids.remove(lead_id)
+            peer.revision += 1
+            peer.save(update_fields=['pending_lead_ids', 'revision', 'updated_at'])
 
 
 def promote_contact_only(candidate, actor):
@@ -144,11 +174,19 @@ def promote(candidate, actor, *, contact_id='', contact_name='', contact_email='
         raise ValidationError('A source or linked record is suppressed.')
     kind = data['kind']
     if kind == 'peer':
-        checked_save(ArtistForm, BookingArtistReference, group, actor, data, index, candidate)
+        # Proposed locations contain research dictionaries, never trusted database IDs.
+        peer = checked_save(ArtistForm, BookingArtistReference, group, actor, {**data, 'locations': []}, index, candidate)
+        if data.get('linked_master_lead_ids'):
+            link_peer_locations(peer, data['linked_master_lead_ids'])
         return None
 
     locations = [checked_save(LocationForm, BookingLocation, group, actor, location, index, candidate)
         for location in data['locations']]
+    if candidate.source_type == 'lead_import' and locations:
+        fields = data.get('import_fields', {})
+        lead_id = fields.get('lead_id') or fields.get('id')
+        if lead_id:
+            link_imported_location(locations[0], lead_id)
     proposed_contact = data.get('contact')
     if proposed_contact:
         matching = matched_record(BookingContact, group, proposed_contact)

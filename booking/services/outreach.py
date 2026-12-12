@@ -16,8 +16,10 @@ from player.group_permissions import audit
 from calendar_integrations.services.google import ProviderError
 from booking.permissions import require_booking
 from booking.models import (BookingMembershipRole, BookingEmailTemplate, BookingTemplateVersion, BookingDraft,
-    BookingOutreachMessage, BookingJob, BookingGmailConnection, BookingMailRead, BookingOpportunity, BookingSettings)
+    BookingOutreachMessage, BookingJob, BookingGmailConnection, BookingMailRead, BookingOpportunity, BookingSettings,
+    BookingContact)
 from booking.outreach_forms import PATTERN, validate_template
+from .geography import home_distance, record_distance
 from .records import lock_band, SuppressionIndex, EDIT_ROLES, digest
 from .connections import GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
 
@@ -28,7 +30,33 @@ def fingerprint(value):
     return digest(json.dumps(value, sort_keys=True, separators=(',', ':')))
 
 
-def eligible(draft):
+class OutreachDistanceError(ValidationError):
+    """A recipient or venue is outside the configured radius or unmapped."""
+
+
+def check_outreach_distance(draft, recipients):
+    config = BookingSettings.objects.get(group=draft.group)
+    limit = config.outreach_radius_miles
+    if limit is None:
+        return
+    distance = home_distance(config, draft.opportunity.venue)
+    if distance is None:
+        raise OutreachDistanceError('Outreach requires home coordinates and a mapped opportunity location.')
+    if distance > float(limit):
+        raise OutreachDistanceError(f'This opportunity is {distance:.1f} miles from home, beyond the {limit} mile outreach limit.')
+    # Each address, including copies, must have an active in-range location.
+    unverified = {email.casefold() for email in recipients}
+    contacts = BookingContact.objects.filter(group=draft.group, is_archived=False, email__in=unverified).prefetch_related('locations')
+    for contact in contacts:
+        miles = record_distance(config, contact)
+        if miles is not None and miles <= float(limit):
+            unverified.discard(contact.email.casefold())
+    if unverified:
+        raise OutreachDistanceError('Every recipient must have a saved booking contact within the outreach limit. '
+            'Check ' + ', '.join(sorted(unverified)) + '.')
+
+
+def eligible(draft, *, sending=False):
     index = SuppressionIndex(draft.group)
     if draft.opportunity.contact_id != draft.contact_id:
         raise ValidationError('Use the booking contact currently assigned to this opportunity’s location.')
@@ -42,6 +70,8 @@ def eligible(draft):
         validate_email(email)
         if '\n' in email or '\r' in email:
             raise ValidationError('Invalid recipient.')
+    if sending:
+        check_outreach_distance(draft, recipients)
     if index.blocks_source(emails=recipients):
         raise ValidationError('A recipient or related identity is suppressed.')
     if not draft.subject.strip() or '\r' in draft.subject or '\n' in draft.subject or not draft.body.strip():
@@ -171,7 +201,7 @@ def approve_send(group, actor, draft_id, revision, approval_hash, key, generatio
         raise ValidationError('This draft already has a send approval. Open its delivery status.')
     if draft.status != 'draft' or draft.revision != revision:
         raise ValidationError('The draft changed; preview it again before sending.')
-    eligible(draft)
+    eligible(draft, sending=True)
     account = connection(group)
     if account.generation != generation:
         raise ValidationError('Gmail authorization changed; review the sender again.')

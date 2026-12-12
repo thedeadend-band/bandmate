@@ -5,6 +5,9 @@
   <h1 class="page-title">Gigs</h1>
   <a href="{% url 'gig_create' %}" class="btn btn-add">Add gig</a>
 </div>
+{% if home_configured %}<form method="get" class="feature-actions booking-filters">
+  {% include "booking/distance_filter.html" %}<button class="btn btn-secondary">Filter</button>
+</form>{% endif %}
 {% include "booking/scheduled_gig_table.html" with heading="Upcoming Gigs" rows=upcoming empty_message="No upcoming gigs." %}
 {% include "booking/scheduled_gig_table.html" with heading="Past Gigs" rows=past empty_message="No past gigs." %}
 {% endblock %}

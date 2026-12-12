@@ -15,7 +15,7 @@ from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_GET, require_POST, require_safe
 from bandmate.credential_vault import seal, VaultUnavailable
 from player.group_permissions import audit
-from .forms import OpenAIKeyForm, AIPolicyForm, GmailOAuthClientForm, ModelPricingForm, ProviderCredentialForm
+from .forms import HomeBaseForm, OpenAIKeyForm, AIPolicyForm, GmailOAuthClientForm, ModelPricingForm, ProviderCredentialForm
 from .models import (BookingSettings, BookingOpenAICredential, BookingGmailConnection, BookingProviderCredential,
     GmailOAuthState, BookingJob, BookingAIUsage, BookingBudgetReservation, BookingProviderRequest)
 from .permissions import require_booking, can_manage_connections
@@ -29,7 +29,7 @@ def manager(request):
         raise Http404
 
 
-CONNECTION_SETTINGS_ACTIONS = {'key', 'policy', 'model_pricing', 'gmail_oauth', *BookingProviderCredential.Provider.values}
+CONNECTION_SETTINGS_ACTIONS = {'home_base', 'key', 'policy', 'model_pricing', 'gmail_oauth', *BookingProviderCredential.Provider.values}
 
 
 @login_required
@@ -47,6 +47,17 @@ def save_connection_settings(request, action):
     key_form, policy_form, gmail_form, pricing_form = None, None, None, None
     provider_forms = {}
     error = None
+    if action == 'home_base':
+        with transaction.atomic():
+            lock_band(group)
+            manager(request)
+            config.refresh_from_db()
+            form = HomeBaseForm(request.POST, instance=config)
+            if form.is_valid():
+                config.save(update_fields=form.Meta.fields)
+                audit(group, request.user, 'booking.home_base.updated')
+                return '#booking-home-base', None
+            return None, {**connection_context(group), 'home_base_form': form}
     if action == 'key':
         key_form = OpenAIKeyForm(request.POST)
         if key_form.is_valid():
@@ -238,6 +249,7 @@ def connection_context(group, key_form=None, policy_form=None, error=None, gmail
             .order_by('-pk').values_list('result', flat=True).first() if has_key else None)
         public_providers.append((name, label, form, has_key, active, last_result == 'succeeded'))
     return {
+        'home_base_form': HomeBaseForm(instance=config),
         'key_form': key_form if key_form is not None else OpenAIKeyForm(),
         'policy_form': policy_form if policy_form is not None else AIPolicyForm(instance=config, credential=credential),
         'pricing_form': pricing_form if pricing_form is not None else ModelPricingForm(config=config),

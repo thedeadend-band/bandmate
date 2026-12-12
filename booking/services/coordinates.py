@@ -84,7 +84,10 @@ def apply_coordinates(job, run, rows):
         note = f"OpenCage · {result['name']} · confidence {result['precision']}/10"
         target.latitude, target.longitude = result['latitude'], result['longitude']
         target.location_evidence, target.revision = note, target.revision + 1
-        target.save(update_fields=['latitude', 'longitude', 'location_evidence', 'revision', 'updated_at'])
+        target.geocoded_address = result['name']
+        target.address_original = target.address_original or target.address
+        target.save(update_fields=['latitude', 'longitude', 'location_evidence', 'address_original',
+            'geocoded_address', 'revision', 'updated_at'])
         BookingEvidence.objects.create(group=group, record_identity=target.identity, field_name='coordinates',
             source_type='geocode', source_ref='https://opencagedata.com/', excerpt=note, content_hash=digest(note),
             confidence='provider_match')

@@ -114,3 +114,13 @@
 </form>
 </section>
 {% endfor %}
+
+<section class="settings-section" id="booking-home-base">
+  <h2 class="settings-subtitle">Band home base</h2>
+  <p>Booking and Gigs show straight-line miles from these coordinates. Enter decimal degrees, using negative values for west and south.</p>
+  <form method="post" action="{% url 'admin_home' %}#booking-home-base" class="wiz-form">
+    {% csrf_token %}<input type="hidden" name="action" value="home_base">
+    {% include 'player/feature_form_fields.html' with form=controls.home_base_form %}
+    <button class="btn btn-add" type="submit">Save home base</button>
+  </form>
+</section>

@@ -4,6 +4,13 @@
 {% block content %}
 <div class="section-header"><h1 class="page-title">Booking · Review</h1></div>
 <h2>Awaiting review</h2>
+{% if home_configured %}
+<form method="get" class="feature-actions booking-filters">
+  {% include "booking/distance_filter.html" %}
+  <button class="btn btn-secondary">Filter</button>
+</form>
+<p>Distance uses the nearest proposed location with coordinates. Clear the filter to see unmapped suggestions.</p>
+{% endif %}
 <div data-review-tables>
 {% for label, candidates, show_actions in review_sections %}
   <h3>{{ label }}</h3>
@@ -11,6 +18,7 @@
     <table class="feature-table" aria-label="{{ label }}">
       <thead><tr>
         <th scope="col">Suggestion</th><th scope="col">Research job</th><th scope="col">Added</th>
+        {% if home_configured %}<th scope="col">From home</th>{% endif %}
         {% if show_actions %}<th scope="col">Accept</th><th scope="col">Reject</th>{% endif %}
       </tr></thead>
       <tbody>
@@ -26,6 +34,7 @@
           </td>
           <td>{{ candidate.run.get_kind_display }}</td>
           <td>{% local_timestamp candidate.created_at %}</td>
+          {% if home_configured %}<td>{% if candidate.home_distance != None %}{{ candidate.home_distance|floatformat:1 }} mi{% else %}Unknown{% endif %}</td>{% endif %}
           {% if show_actions %}
             {% if candidate.run.kind in structured_review_kinds %}
             <td>
@@ -41,7 +50,7 @@
           {% endif %}
         </tr>
       {% empty %}
-        <tr><td colspan="{% if show_actions %}5{% else %}3{% endif %}">No pending suggestions.</td></tr>
+        <tr><td colspan="{% if show_actions %}5{% else %}3{% endif %}">No pending suggestions.</td>{% if home_configured %}<td></td>{% endif %}</tr>
       {% endfor %}
       </tbody>
     </table>

@@ -7,9 +7,13 @@
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
   {% if proposal.kind != 'opportunity' %}{% if proposal.city or proposal.genres %}<p>{{ proposal.city }}{% if proposal.city and proposal.genres %} · {% endif %}{{ proposal.genres }}</p>{% endif %}{% endif %}
   {% if proposal.website %}<p><a href="{{ proposal.website }}" rel="noopener noreferrer">Suggested website</a></p>{% endif %}
+  {% if proposal.kind == 'peer' %}{% include 'booking/record_research_fields.html' with item=proposal kind='artists' %}{% endif %}
   {% if proposal.tags %}<p>Tags · {{ proposal.tags }}</p>{% endif %}
   {% if proposal.notes %}<p>{{ proposal.notes }}</p>{% endif %}
   {% if proposal.event_year %}<p>Event year {{ proposal.event_year }}{% if proposal.event_date %} · Event date {{ proposal.event_date }}{% endif %}</p>{% endif %}
+  {% if proposal.import_fields.event_start %}<p>Event listed for {{ proposal.import_fields.event_start }}{% if proposal.import_fields.event_end and proposal.import_fields.event_end != proposal.import_fields.event_start %} through {{ proposal.import_fields.event_end }}{% endif %}</p>{% endif %}
+  {% if proposal.import_fields.opens_on and not proposal.application_open_date %}<p>Imported opening date · {{ proposal.import_fields.opens_on }} (unverified)</p>{% endif %}
+  {% if proposal.import_fields.deadline_on and not proposal.deadline %}<p>Imported deadline · {{ proposal.import_fields.deadline_on }} (unverified)</p>{% endif %}
   {% if proposal.application_open_date %}<p>Proposed application opening {{ proposal.application_open_date }}</p>{% endif %}
   {% if proposal.deadline %}<p>Proposed deadline {{ proposal.deadline }}</p>{% endif %}
   {% if proposal.application_url %}<p><a href="{{ proposal.application_url }}" rel="noopener noreferrer">Application form</a></p>{% endif %}
@@ -20,13 +24,14 @@
   {% if proposal.locations %}
   <h2>Locations</h2>
   <ul>{% for location in proposal.locations %}
-    <li>{% include "booking/ai_location_details.html" %}</li>
+    <li>{% include "booking/ai_location_details.html" %}{% include 'booking/record_research_fields.html' with item=location kind='locations' %}</li>
   {% endfor %}</ul>
   {% endif %}
   {% if suggested_contacts %}
   <h2>Contacts</h2>
   <ul>{% for contact in suggested_contacts %}
     <li><strong>{{ contact.name }}</strong>{% if contact.email %} · {{ contact.email }}{% endif %}{% if contact.phone %} · {{ contact.phone }}{% endif %}{% if contact.website %} · <a href="{{ contact.website }}" rel="noopener noreferrer">Website</a>{% endif %}
+      {% include 'booking/record_research_fields.html' with item=contact kind='contacts' %}
       {% if contact.tags %}<p>Tags · {{ contact.tags }}</p>{% endif %}
       {% if contact.notes %}<p>{{ contact.notes }}</p>{% endif %}
       {% if contact.quote %}<blockquote>{{ contact.quote }}</blockquote>{% endif %}
@@ -35,8 +40,10 @@
   {% endfor %}</ul>
   {% endif %}
   <h2>Source evidence</h2>
-  {% if candidate.source_type == 'ai_search' or candidate.source_type == 'lead_import' %}<p><a href="{{ candidate.source_ref }}" rel="noopener noreferrer">Open web source</a></p>{% endif %}
-  <blockquote class="feature-prewrap">{{ candidate.excerpt }}</blockquote>
+  {% if candidate.source_type == 'ai_search' or candidate.source_type == 'lead_import' and candidate.source_ref %}<p><a href="{{ candidate.source_ref }}" rel="noopener noreferrer">Open web source</a></p>{% endif %}
+  {% if proposal.import_fields %}
+    {% include 'booking/import_details.html' with fields=proposal.import_fields %}
+  {% else %}<blockquote class="feature-prewrap">{{ candidate.excerpt }}</blockquote>{% endif %}
   {% if candidate.status == 'pending' %}
   <p>Confirm after checking the evidence and linked records{% if proposal.deadline or proposal.application_open_date %}, including the application dates for this event year{% endif %}.</p>
   <form method="post" class="wiz-form">

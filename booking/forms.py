@@ -2,6 +2,24 @@ from django import forms
 from .models import BookingSettings
 
 
+class HomeBaseForm(forms.ModelForm):
+    class Meta:
+        model = BookingSettings
+        fields = ['home_latitude', 'home_longitude', 'outreach_radius_miles']
+        labels = {'outreach_radius_miles': 'Maximum outreach distance (miles)'}
+        help_texts = {'outreach_radius_miles': 'Leave blank for unlimited distance. A limit requires a mapped '
+            'opportunity and an in-range booking contact for each recipient, including Cc and Bcc.'}
+
+    def clean(self):
+        values = super().clean()
+        latitude, longitude = values.get('home_latitude'), values.get('home_longitude')
+        if (latitude is None) != (longitude is None):
+            raise forms.ValidationError('Enter both home coordinates or leave both blank.')
+        if latitude is None and values.get('outreach_radius_miles') is not None:
+            raise forms.ValidationError('Enter home coordinates to set an outreach distance.')
+        return values
+
+
 class BookingProfileForm(forms.ModelForm):
     class Meta:
         model = BookingSettings

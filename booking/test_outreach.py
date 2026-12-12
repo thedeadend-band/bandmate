@@ -136,6 +136,38 @@ class OutreachTests(TestCase):
         session = client.session; session['active_group_id'] = self.a.pk; session.save()
         self.assertEqual(client.post(reverse('booking:send', args=[draft.pk]), {}).status_code, 403)
 
+    def test_radius_checks_specific_venue_and_every_email_before_approval(self):
+        BookingSettings.objects.filter(group=self.a).update(home_latitude=0, home_longitude=0, outreach_radius_miles=10)
+        draft = self.draft()
+        with self.assertRaisesMessage(ValidationError, 'mapped opportunity'):
+            self.approved(draft)
+        near = BookingLocation.objects.create(group=self.a, name='Other venue', latitude=0, longitude=0)
+        BookingContactLocation.objects.create(group=self.a, location=near, contact=draft.contact)
+        venue = BookingLocation.objects.filter(pk=draft.opportunity.venue_id)
+        venue.update(latitude=1, longitude=0)
+        with self.assertRaisesMessage(ValidationError, 'beyond'):
+            self.approved(draft)
+        venue.update(latitude=0, longitude=0)
+        for field in ('cc', 'bcc', 'to'):
+            setattr(draft, field, 'other@example.com' if field == 'to' else ['other@example.com'])
+            draft.save()
+            with self.assertRaisesMessage(ValidationError, 'other@example.com'):
+                self.approved(draft)
+            setattr(draft, field, [])
+        self.assertFalse(BookingOutreachMessage.objects.exists())
+
+    def test_queued_message_rechecks_home_distance_before_contacting_gmail(self):
+        BookingSettings.objects.filter(group=self.a).update(home_latitude=0, home_longitude=0, outreach_radius_miles=100)
+        BookingLocation.objects.filter(group=self.a).update(latitude=1, longitude=0)
+        message = self.approved()
+        BookingSettings.objects.filter(group=self.a).update(outreach_radius_miles=10)
+        with patch('booking.services.mail_delivery.http_json') as http:
+            process_batch()
+        http.assert_not_called()
+        message.refresh_from_db()
+        self.assertEqual(message.status, 'failed')
+        self.assertEqual(message.error_code, 'outreach_distance_limit')
+
     def test_double_click_creates_one_immutable_approval_and_send(self):
         draft = self.draft()
         page = self.client.get(reverse('booking:send', args=[draft.pk]))

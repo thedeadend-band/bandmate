@@ -1,4 +1,5 @@
 import uuid
+from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db import models
@@ -23,6 +24,12 @@ class BookingSettings(models.Model):
         validators=[MinValueValidator(-90), MaxValueValidator(90)])
     search_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True,
         validators=[MinValueValidator(-180), MaxValueValidator(180)])
+    home_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True,
+        validators=[MinValueValidator(-90), MaxValueValidator(90)])
+    home_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True,
+        validators=[MinValueValidator(-180), MaxValueValidator(180)])
+    outreach_radius_miles = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.01'))])
     excluded_cities = models.CharField(max_length=1000, blank=True)
     target_years = models.CharField(max_length=100, default=default_target_years, blank=True)
     ai_enabled = models.BooleanField(default=False)
@@ -228,6 +235,16 @@ class BookingLocation(NamedRecord):
     location_type = models.CharField(max_length=20, choices=Type.choices, default=Type.VENUE)
     address = models.CharField(max_length=400, blank=True)
     state = models.CharField(max_length=100, blank=True)
+    lead_id = models.CharField(max_length=200, blank=True, db_index=True, editable=False)
+    county = models.CharField(max_length=120, blank=True)
+    region = models.CharField(max_length=160, blank=True)
+    host_site = models.CharField('Venue / host site', max_length=400, blank=True)
+    reported_genres = models.CharField(max_length=300, blank=True)
+    capacity = models.PositiveIntegerField(null=True, blank=True)
+    address_original = models.CharField('Original address', max_length=400, blank=True)
+    geocoded_address = models.CharField(max_length=400, blank=True)
+    address_status = models.CharField('Address verification status', max_length=120, blank=True)
+    checked_on = models.DateField('Last checked', blank=True, null=True)
     location_evidence = models.CharField(max_length=1000, blank=True)
     latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True,
         validators=[MinValueValidator(-90), MaxValueValidator(90)])
@@ -241,6 +258,25 @@ class BookingLocation(NamedRecord):
 
 
 class BookingContact(BandRecord):
+    class Preference(models.TextChoices):
+        ARTIST_EMAIL = 'artist_email', 'Booking email'
+        PUBLIC_EMAIL = 'public_email', 'Public email'
+        ARTIST_FORM = 'artist_form', 'Booking form'
+        GENERAL_FORM = 'general_form', 'Contact form'
+        CONTACT_PAGE = 'contact_page', 'Contact page'
+        OFFICIAL_SOCIAL = 'official_social', 'Social media'
+        PHONE = 'phone_fallback', 'Phone'
+        HOLD = 'hold_no_pitch', 'Hold outreach'
+        UNKNOWN = 'not_found', 'Unknown'
+
+    contact_preference = models.CharField(max_length=30, choices=Preference.choices, blank=True)
+    booking_form = models.URLField('Booking form URL', max_length=1000, blank=True)
+    contact_form = models.URLField('Contact form URL', max_length=1000, blank=True)
+    facebook = models.URLField('Facebook URL', max_length=1000, blank=True)
+    instagram = models.URLField('Instagram URL', max_length=1000, blank=True)
+    email_source_url = models.URLField('Email source URL', max_length=1000, blank=True)
+    phone_source_url = models.URLField('Phone source URL', max_length=1000, blank=True)
+    checked_on = models.DateField('Last checked', blank=True, null=True)
     name = models.CharField(max_length=200)
     website = models.URLField(max_length=1000, blank=True)
     tags = models.CharField(max_length=300, blank=True)
@@ -396,6 +432,7 @@ class BookingEvidence(BandRecord):
     source_ref = models.CharField(max_length=1000)
     excerpt = models.TextField(max_length=2000, blank=True)
     content_hash = models.CharField(max_length=64)
+    import_fields = models.JSONField(default=dict, blank=True)
     confidence = models.CharField(max_length=20, default='human_reviewed')
     event_year = models.PositiveIntegerField(null=True, blank=True)
 
@@ -430,7 +467,7 @@ class BookingResearchRun(models.Model):
 class BookingLead(models.Model):
     group = models.ForeignKey('player.Group', on_delete=models.CASCADE)
     submitted_by = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
-    text = models.TextField(max_length=2000)
+    text = models.TextField(max_length=4000)
     import_key = models.CharField(max_length=64, null=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     processed_at = models.DateTimeField(null=True, blank=True)
@@ -546,6 +583,13 @@ class BookingProviderRequest(models.Model):
 
 
 class BookingArtistReference(NamedRecord):
+    watchlist_group = models.CharField(max_length=120, blank=True)
+    aliases = models.CharField(max_length=500, blank=True)
+    base_or_region = models.CharField('Base or region', max_length=200, blank=True)
+    fit = models.CharField('Fit / similarity', max_length=500, blank=True)
+    schedule_url = models.URLField('Schedule URL', max_length=1000, blank=True)
+    locations = models.ManyToManyField(BookingLocation, related_name='peers', blank=True)
+    pending_lead_ids = models.JSONField(default=list, blank=True, editable=False)
     genres = models.CharField(max_length=300, blank=True)
 
 

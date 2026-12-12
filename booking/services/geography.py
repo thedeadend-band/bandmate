@@ -1,5 +1,6 @@
 """Distance calculations and offline place selection for Booking."""
 from csv import reader
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from gzip import open as gzip_open
 from math import asin, cos, radians, sin, sqrt
@@ -45,3 +46,60 @@ def places_within_radius(latitude, longitude, radius, excluded_cities):
         if distance <= radius:
             matches.append((distance, name, state))
     return list(dict.fromkeys(f'{name}, {state}' for _, name, state in sorted(matches)))
+
+
+def home_distance(config, location):
+    """Great-circle miles from the band's home base, or None for an unmapped point."""
+    if config is None or location is None or location.group_id != config.group_id or location.is_archived:
+        return None
+    points = (config.home_latitude, config.home_longitude, location.latitude, location.longitude)
+    return None if None in points else distance_miles(*points)
+
+
+def record_distance(config, record):
+    from booking.models import BookingArtistReference, BookingCandidate, BookingContact, BookingLocation
+
+    if not config or config.home_latitude is None or config.home_longitude is None:
+        return None
+    if isinstance(record, BookingCandidate):
+        distances = []
+        for location in record.proposed.get('locations', []):
+            try:
+                lat, lon = float(location['latitude']), float(location['longitude'])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if -90 <= lat <= 90 and -180 <= lon <= 180:
+                distances.append(distance_miles(config.home_latitude, config.home_longitude, lat, lon))
+        return min(distances, default=None)
+    if isinstance(record, BookingLocation):
+        return home_distance(config, record)
+    if isinstance(record, (BookingContact, BookingArtistReference)):
+        locations = list(record.locations.all())
+        if isinstance(record, BookingArtistReference):
+            locations.extend(gig.venue for gig in record.bookingartistgig_set.all()
+                if gig.group_id == record.group_id and not gig.is_archived)
+        distances = (home_distance(config, location) for location in locations)
+        return min((distance for distance in distances if distance is not None), default=None)
+    return home_distance(config, record.venue)
+
+
+def distance_filter(rows, config, value):
+    """Apply a radius before pagination. Keep unmapped records visible without a filter."""
+    limit = None
+    error = ''
+    if value:
+        try:
+            limit = Decimal(value)
+            if not limit.is_finite() or limit < 0:
+                raise InvalidOperation
+        except InvalidOperation:
+            error = 'Enter a nonnegative distance in miles.'
+        if not config or config.home_latitude is None or config.home_longitude is None:
+            error = 'Set the band’s home coordinates in Settings to filter by distance.'
+    results = []
+    if not error:
+        for record in rows:
+            record.home_distance = record_distance(config, record)
+            if limit is None or (record.home_distance is not None and record.home_distance <= float(limit)):
+                results.append(record)
+    return results, error

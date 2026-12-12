@@ -7,27 +7,50 @@ reviewed public artist gigs and separately consented AI extraction. See
 
 ## Human-maintained records
 
-Booking editors/managers create organizations, venues, contacts, event series and
-annual opportunities. Viewers can read. Every relationship, assignee and detail
-route is scoped to the active band. Saves reject stale revisions. Managers can
-merge records of the same kind; the source stays archived with its notes, related
-records/evidence move to the target, and aliases preserve old suppression matches.
+Band members and site admins can edit contacts, locations, peers and opportunities
+for the active band. Saves reject stale revisions. Merging two records archives
+the source with its notes, moves related records and evidence to the target,
+and preserves old suppression matches through aliases.
 Opportunities from different years cannot merge. Starting next year's edition
 copies basic identity/relationships but no dates or date evidence.
 
 Published application opening dates and verified deadlines require a source URL
 and excerpt identifying the relevant cycle. The application deadline may fall in
-the preceding calendar year; the event date must match its event year. Predictions
-have their own dates/reason and always appear as predictions. Editing unrelated
+the preceding calendar year. The event date must match its event year. Editing unrelated
 notes does not silently refresh a date's verification timestamp.
 
-Venue coordinates and the band's center coordinates are entered manually or saved
-from an explicitly reviewed geocoder match. Radius
-is straight-line miles, never driving distance. Missing coordinates stay visible
-as unverified. Scores explain saved priority, known distance and verified deadlines
-within 60 days; excluded cities are penalized and optionally filtered. This does
-not infer undocumented history. Saved genre matches and documented prior bookings,
-replies/declines and application status contribute explained ranking weights.
+## Import a watchlist and location list
+
+Under **Booking → Leads → Import leads**, upload each CSV or JSON file separately
+and choose **Review peers, locations and opportunities**. The preview preselects
+the supported directory fields. Leave other research columns unchecked to exclude
+them from saved evidence. Importing to Review uses no OpenAI requests. The other
+destination, **Lead Search**, queues selected text for AI research.
+
+Accept the suggestions in either order. A peer's `linked_master_lead_ids` lists
+semicolon-separated location `lead_id` values. Links become active when both records
+are approved in the same band. Open the suggestion to supply any missing performance
+date or booking contact. Reimporting identical rows skips them. Changed rows update
+pending suggestions or return to Review after acceptance.
+
+## Home base and outreach
+
+In **Settings → Band home base**, a site admin can enter decimal latitude and
+longitude for the current band. Use negative longitude west of Greenwich.
+The search center under **Booking → Preferences → Search Information** remains
+independent and continues to control research and opportunity ranking.
+
+Distances are great-circle miles. Opportunities and gigs use their own location.
+Contacts and peers use the nearest linked location, including venues from peer gigs.
+Review uses coordinates in the suggestion. Clear the mileage filter to include
+unmapped rows. When OpenCage is configured, saving or accepting a location with
+missing coordinates queues a lookup. **Find location coordinates** also works
+from an opportunity with an unmapped location.
+
+Leave **Maximum outreach distance** blank for unlimited mileage. With a limit,
+the opportunity location must be mapped and in range. Every To, Cc and Bcc address
+must also match an active contact with an in-range location. BandMate checks this
+at preview, approval and delivery. Changing a list filter never changes this limit.
 
 ## Research lifecycle and limits
 

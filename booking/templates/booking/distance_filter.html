@@ -1,0 +1,4 @@
+{% if home_configured %}
+<label>Within miles of home <input type="number" name="miles" min="0" step="any" class="form-input" placeholder="Any distance" value="{{ request.GET.miles }}"></label>
+{% endif %}
+{% if distance_error %}<span class="error-message" role="alert">{{ distance_error }}</span>{% endif %}

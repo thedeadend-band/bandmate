@@ -29,6 +29,10 @@ document.querySelectorAll('[data-coordinate-lookup]').forEach(section => {
                     longitude.value = data.longitude;
                     const revision = document.querySelector('[name=revision]');
                     if (revision && revision.value === String(data.previous_revision)) revision.value = data.revision;
+                    for (const field of ['geocoded_address', 'address_original']) {
+                        const input = document.querySelector('[name=' + field + ']');
+                        if (input && !input.value) input.value = data[field];
+                    }
                     const note = document.querySelector('[name=location_evidence]');
                     if (note && !note.value) note.value = data.evidence;
                 }

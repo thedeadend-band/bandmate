@@ -90,6 +90,14 @@ class ScheduledGigTests(TestCase):
         self.assertFalse(event.is_deleted)
         self.assertContains(self.client.get(reverse('gig_list')), 'CANCELLED')
 
+    def test_gigs_use_the_venue_for_mileage(self):
+        BookingSettings.objects.filter(group=self.group).update(home_latitude=0, home_longitude=0)
+        BookingLocation.objects.filter(pk=self.venue.pk).update(latitude=0, longitude=1)
+        self.client.post(reverse('gig_create'), self.gig_data())
+        url = reverse('gig_list')
+        self.assertContains(self.client.get(url, {'miles': 70}), '69.1 mi')
+        self.assertNotContains(self.client.get(url, {'miles': 60}), self.venue.name)
+
     def test_manual_gig_does_not_create_opportunity_and_can_skip_calendar(self):
         response = self.client.post(reverse('gig_create'), self.gig_data(name='Private showcase'))
         gig = BookingGig.objects.get(name='Private showcase')

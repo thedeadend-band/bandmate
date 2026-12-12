@@ -26,5 +26,7 @@ def coordinates(request, record_id=None):
     latitude, longitude = coordinate_values(target)
     return JsonResponse({'status': run.status if run else 'idle', 'error': run.last_error_code if run else '',
         'latitude': latitude, 'longitude': longitude, 'evidence': getattr(target, 'location_evidence', ''),
+        'geocoded_address': getattr(target, 'geocoded_address', ''),
+        'address_original': getattr(target, 'address_original', ''),
         'revision': getattr(target, 'revision', None),
         'previous_revision': run.scope.get('venue_revision') if run else None})

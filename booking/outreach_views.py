@@ -110,7 +110,7 @@ def send(request, draft_id):
         return redirect('booking:message', message_id=existing.pk)
     error, data, generation, approval_hash = '', None, None, ''
     try:
-        outreach.eligible(row)
+        outreach.eligible(row, sending=True)
         account = outreach.connection(request.active_group)
         data = outreach.snapshot(row, account.mailbox)
         generation, approval_hash = account.generation, outreach.fingerprint(data)

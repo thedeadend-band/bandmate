@@ -196,6 +196,92 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(BookingCandidate.objects.count(), 2)
         self.assertEqual(BookingResearchRun.objects.count(), 1)
 
+    def test_watchlist_and_geocoded_import_link_after_review_in_either_order(self):
+        url = reverse('booking:leads')
+        location = {'lead_id': 'stage', 'name': 'City Stage', 'city': 'Seattle', 'kind': 'venue',
+            'latitude': '47.60123', 'longitude': '-122.337', 'coordinate_quality': 'Street match',
+            'source_url': SOURCE, 'contact_kind': 'direct_booking', 'email': 'book@stage.example',
+            'phone': '555-0123', 'role': 'Talent buyer', 'example_date': '2027-04-30',
+            'capacity': '1,200', 'contact_preference': 'artist_email', 'venue': 'River Park',
+            'checked_on': '2026-12-10', 'evidence': 'A long list of prior shows. ' * 85}
+        peer = {'peer_id': 'peer-river', 'band': 'River Band', 'artist_url': 'https://river.example/',
+            'watchlist_group': 'priority', 'linked_master_lead_ids': 'stage; another-stage',
+            'aliases': 'Name to exclude'}
+        for row, selected in [(location, ['capacity', 'coordinate_quality', 'evidence', 'example_date',
+                                        'contact_preference', 'venue', 'checked_on']),
+                              (peer, ['watchlist_group', 'linked_master_lead_ids'])]:
+            preview = self.client.post(url, {'action': 'preview_import', 'destination': 'review',
+                'export': SimpleUploadedFile('data.json', json.dumps([row]).encode())})
+            self.assertContains(preview, 'Optional columns')
+            if row is location:
+                self.assertContains(preview, 'value="capacity" checked')
+                self.assertNotContains(preview, 'value="example_date" checked')
+            self.assertFalse(BookingCandidate.objects.filter(status='pending').exists())
+            confirm = {'action': 'confirm_import', 'preview': preview.context['preview'], 'columns': selected}
+            self.assertRedirects(self.client.post(url, confirm), url)
+            candidate = BookingCandidate.objects.get(status='pending')
+            self.assertNotIn('Name to exclude', str(candidate.proposed))
+            self.assertNotIn('Name to exclude', candidate.excerpt)
+            self.assertEqual(self.confirm(candidate).status_code, 302)
+            self.assertContains(self.client.post(url, confirm, follow=True), '1 duplicates skipped')
+        artist = BookingArtistReference.objects.get()
+        venue = BookingLocation.objects.get()
+        self.assertEqual(venue.latitude, Decimal('47.601230'))
+        self.assertEqual(venue.capacity, 1200)
+        self.assertEqual(venue.host_site, 'River Park')
+        self.assertEqual(venue.checked_on.isoformat(), '2026-12-10')
+        self.assertEqual(venue.contacts.get().contact_preference, 'artist_email')
+        self.assertEqual(artist.watchlist_group, 'priority')
+        self.assertEqual(artist.locations.get(), venue)
+        self.assertEqual(artist.pending_lead_ids, ['another-stage'])
+        self.assertEqual(artist.aliases, '')
+        exported = self.client.get(reverse('booking:export_records')).json()
+        self.assertEqual(exported['peer_locations'], [{'peer_id': artist.pk, 'location_id': venue.pk}])
+        self.assertIn('Street match', venue.location_evidence)
+        self.assertEqual(venue.contacts.get().email, 'book@stage.example')
+        self.assertEqual(venue.contacts.get().phone, '555-0123')
+        self.assertEqual(BookingEvidence.objects.get(record_identity=venue.identity,
+            field_name='discovery').import_fields['evidence'], location['evidence'].strip())
+        self.assertFalse(BookingOpportunity.objects.exists())
+        self.assertContains(self.client.get(reverse('booking:record_detail', args=['artists', artist.pk])), 'City Stage')
+        self.assertContains(self.client.get(reverse('booking:location_detail', args=[venue.pk])), 'River Band')
+        self.assertFalse(BookingJob.objects.exists())
+
+    def test_unverified_public_channel_is_saved_with_a_warning(self):
+        row = {'name': 'Music in the Park', 'kind': 'series', 'source_url': SOURCE,
+            'contact_kind': 'not_found', 'contact_preference': 'contact_page', 'contact_url': SOURCE}
+        self.upload_export('public.json', json.dumps([row]), 'review')
+        candidate = BookingCandidate.objects.get()
+        self.assertEqual(self.confirm(candidate).status_code, 302)
+        contact = BookingLocation.objects.get().contacts.get()
+        self.assertEqual(contact.tags, 'Unverified booking contact')
+        self.assertEqual(contact.website, SOURCE)
+
+    def test_review_import_accepts_large_files_and_protects_prior_approvals(self):
+        export = 'lead_id,name,kind,city,source_url,contact_kind,role,season\n'
+        export += ''.join(f'id-{i},Hall {i},venue,Olympia,{SOURCE},not_found,Unknown,2027\n' for i in range(1049))
+        self.assertContains(self.upload_export('venues.csv', export, 'review'), '1049 added to Review.')
+        candidate = BookingCandidate.objects.get(title='Hall 1')
+        self.assertEqual(self.confirm(candidate).status_code, 302)
+        self.assertFalse(BookingContact.objects.exists())
+        changed = {'lead_id': 'id-1', 'name': 'Hall 1', 'kind': 'venue', 'city': 'Olympia',
+            'source_url': SOURCE, 'season': '2027', 'address': '100 Main St'}
+        self.assertContains(self.upload_export('update.json', json.dumps([changed]), 'review'), '1 added to Review.')
+        self.assertEqual(BookingLocation.objects.get().address, '')
+        revised = BookingCandidate.objects.get(title='Hall 1', status='pending')
+        self.assertEqual(self.confirm(revised).status_code, 302)
+        self.assertEqual(BookingLocation.objects.get().address, '100 Main St')
+        self.assertContains(self.upload_export('again.json', json.dumps([changed]), 'review'), '1 duplicates skipped.')
+
+    def test_import_preview_rejects_tampering_and_bad_coordinates(self):
+        url = reverse('booking:leads')
+        response = self.client.post(url, {'action': 'confirm_import', 'preview': 'changed'}, follow=True)
+        self.assertContains(response, 'expired or changed')
+        row = {'lead_id': 'site', 'name': 'Site', 'kind': 'venue', 'source_url': SOURCE, 'latitude': 47.2}
+        response = self.upload_export('bad.json', json.dumps([row]), 'review')
+        self.assertContains(response, 'Supply both latitude and longitude')
+        self.assertFalse(BookingCandidate.objects.exists())
+
     def test_invalid_import_rolls_back_and_suppressed_sources_are_skipped(self):
         from .models import BookingSuppression
         header = 'name,kind,official_url\n'
@@ -417,6 +503,9 @@ class ManualAIResearchTests(TestCase):
         self.assertEqual(BookingContact.objects.get().email, CONTACT['email'])
 
     def test_location_search_fills_fields_and_contacts_without_overwriting_saved_data(self):
+        self.config.home_latitude = Decimal('45.523012')
+        self.config.home_longitude = Decimal('-122.658012')
+        self.config.save()
         existing = BookingLocation.objects.create(group=self.group, name=LOCATION['name'], city='Portland',
             notes='My existing note', location_type='concert_series')
         related = BookingContact.objects.create(group=self.group, **CONTACT)
@@ -426,10 +515,11 @@ class ManualAIResearchTests(TestCase):
         location = {**LOCATION, 'address': '100 River Ave', 'state': 'OR', 'website': SOURCE,
             'latitude': '45.523012', 'longitude': '-122.658012', 'tags': 'outdoors, summer',
             'notes': 'Outdoor concert series.', 'location_evidence': '100 River Ave at 45.523012, -122.658012',
-            'location_source_url': SOURCE}
+            'location_source_url': SOURCE, 'capacity': '700', 'county': 'Multnomah'}
         row = {'kind': 'location', 'source_url': SOURCE, 'quote': 'The series features live music.',
             'locations': [location], 'contacts': [{**CONTACT, 'phone': '503-555-0110', 'website': SOURCE,
                 'tags': 'booking office', 'notes': 'Handles performer scheduling.', 'source_url': SOURCE,
+                'contact_preference': 'artist_form', 'booking_form': SOURCE,
                 'quote': 'For performer scheduling call River Booking at 503-555-0110.'},
                 {'name': 'Festival Programming', 'email': 'programming@festival.example'}]}
         unsupported = {**row, 'locations': [{**location, 'name': 'Unverified Coordinates',
@@ -440,6 +530,9 @@ class ManualAIResearchTests(TestCase):
         invalid = run.bookingcandidate_set.get(title='Unverified Coordinates')
         self.assertNotIn('latitude', invalid.proposed['locations'][0])
         self.assertNotIn('longitude', invalid.proposed['locations'][0])
+        review = self.client.get(reverse('booking:research'), {'miles': '1'})
+        self.assertContains(review, '0.0 mi')
+        self.assertNotContains(review, 'Unverified Coordinates')
         page = self.client.get(reverse('booking:candidate', args=[candidate.pk]))
         self.assertContains(page, '45.523012, -122.658012')
         self.assertNotContains(page, 'Festival Programming')
@@ -451,6 +544,10 @@ class ManualAIResearchTests(TestCase):
             ('100 River Ave', 'OR', SOURCE, 'My existing note'))
         self.assertEqual(str(existing.longitude), '-122.658012')
         self.assertEqual(existing.tags, 'outdoors, summer')
+        self.assertEqual(existing.capacity, 700)
+        self.assertEqual(existing.county, 'Multnomah')
+        self.assertEqual(related.booking_form, SOURCE)
+        self.assertEqual(related.contact_preference, 'artist_form')
         self.assertEqual(related.phone, '503-555-0110')
         self.assertEqual(related.tags, 'booking office')
         self.assertEqual(set(related.locations.values_list('pk', flat=True)), {previous.pk, existing.pk})

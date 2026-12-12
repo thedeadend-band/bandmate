@@ -1,0 +1,12 @@
+<details>
+  <summary>Imported details · {{ fields|length }} fields</summary>
+  <div class="feature-table-scroll booking-table">
+    <table class="feature-table" aria-label="Imported details">
+      <tbody>
+        {% for label, value in fields.items %}
+        <tr><th scope="row">{{ label }}</th><td class="feature-prewrap">{{ value|urlize }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>

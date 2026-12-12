@@ -22,6 +22,7 @@ from .services.providers import configured
 from .services.ai_research import AI_RESEARCH_KINDS, AI_SEARCH_JOBS, MAX_TARGET_RESULTS, RESULT_TYPES, average_cost, pending_leads
 from .services.ai_review import promote, promote_contact_only, proposal_is_blocked, suggested_contacts
 from .services.imports import purge_messages
+from .services.geography import distance_filter
 
 
 def manager(request):
@@ -39,12 +40,15 @@ def research(request):
         and (not c.proposed.get('kind') or not proposal_is_blocked(index, c.proposed,
             c.source_ref if c.source_type in ('ai_search', 'lead_import') else ''))]
     from django.core.paginator import Paginator
+    config = BookingSettings.objects.get(group=request.active_group)
+    candidates, error = distance_filter(candidates, config, request.GET.get('miles', '').strip())
     page = Paginator(candidates, 30).get_page(request.GET.get('page'))
     review_sections = [(label, [candidate for candidate in page if candidate.proposed.get('kind', '') == kind],
         bool(kind) and role in EDIT_ROLES)
         for kind, label in [('peer', 'Peers'), ('location', 'Locations'), ('contact', 'Contacts'),
                             ('opportunity', 'Opportunities'), ('', 'Other sources')]]
     return render(request, 'booking/research.html', {'nav_active': 'booking',
+        'home_configured': config.home_latitude is not None, 'distance_error': error,
         'page': page, 'review_sections': review_sections, 'structured_review_kinds': (*AI_RESEARCH_KINDS, 'lead_import')})
 
 
@@ -482,6 +486,8 @@ def apply_location(request, candidate_id):
                 return HttpResponseBadRequest('The venue changed or is suppressed. Request a fresh location review.')
             venue.latitude, venue.longitude = proposed['latitude'], proposed['longitude']
             venue.location_evidence, venue.revision = note, venue.revision + 1
+            venue.geocoded_address = proposed['name']
+            venue.address_original = venue.address_original or venue.address
             venue.full_clean()
             venue.save()
             BookingEvidence.objects.create(group=request.active_group, record_identity=venue.identity,

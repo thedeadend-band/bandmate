@@ -10,9 +10,10 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from player.group_permissions import audit, can_access_band
 from .gig_forms import GigCalendarForm, GigForm
-from .models import BookingContactLocation, BookingGig, BookingOpportunity
+from .models import BookingContactLocation, BookingGig, BookingOpportunity, BookingSettings
 from .permissions import booking_role, require_booking
 from .services import gig_workflow
+from .services.geography import distance_filter, home_distance
 from .services.records import lock_band
 
 
@@ -34,10 +35,15 @@ def directory(request):
     group = band(request)
     gigs = BookingGig.objects.filter(group=group).select_related('venue')
     today = timezone.localdate()
+    config = BookingSettings.objects.filter(group=group).first()
+    upcoming, error = distance_filter(gigs.filter(Q(event_date__gte=today) | Q(event_date__isnull=True))
+        .order_by('event_date', 'name'), config, request.GET.get('miles', '').strip())
+    past, error = distance_filter(gigs.filter(event_date__lt=today).order_by('-event_date', 'name'),
+        config, request.GET.get('miles', '').strip())
     return render(request, 'booking/scheduled_gigs.html', {
         'nav_active': 'gigs',
-        'upcoming': gigs.filter(Q(event_date__gte=today) | Q(event_date__isnull=True)).order_by('event_date', 'name'),
-        'past': gigs.filter(event_date__lt=today).order_by('-event_date', 'name'),
+        'upcoming': upcoming, 'past': past, 'distance_error': error,
+        'home_configured': config and config.home_latitude is not None,
     })
 
 
@@ -48,6 +54,7 @@ def detail(request, gig_id):
     gig = get_object_or_404(BookingGig.objects.select_related('venue', 'contact', 'opportunity'), group=group, pk=gig_id)
     return render(request, 'booking/scheduled_gig.html', {
         'nav_active': 'gigs', 'gig': gig,
+        'home_distance': home_distance(BookingSettings.objects.filter(group=group).first(), gig.venue),
         'setlists': gig.setlists.all(),
         'publications': gig.publications.filter(linked=True).select_related('operation', 'local_calendar', 'google_calendar'),
     })

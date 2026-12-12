@@ -4,7 +4,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import F, Q
+from django.db.models import F, Q, Prefetch
 from django.forms.models import model_to_dict
 from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
@@ -14,8 +14,9 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from player.group_permissions import audit
 from .permissions import require_booking
-from .models import BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression
+from .models import BookingArtistGig, BookingSettings, BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression
 from .record_forms import FORMS, FollowUpForm, SuppressionForm
+from .services.geography import distance_filter, record_distance
 from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band
 
 
@@ -28,6 +29,11 @@ def record_model(kind):
 def visible_rows(group, kind):
     rows = record_model(kind).objects.filter(group=group, is_archived=False)
     relations = [f.name for f in rows.model._meta.fields if f.is_relation and f.name != 'group']
+    if kind in ('contacts', 'artists'):
+        rows = rows.prefetch_related('locations')
+    if kind == 'artists':
+        rows = rows.prefetch_related(Prefetch('bookingartistgig_set',
+            queryset=BookingArtistGig.objects.filter(group=group, is_archived=False).select_related('venue')))
     return rows.select_related(*relations)
 
 
@@ -47,7 +53,10 @@ def directory(request, kind):
         else:
             fields |= Q(tags__icontains=query) | Q(city__icontains=query)
             if kind == 'locations':
-                fields |= Q(state__icontains=query) | Q(address__icontains=query)
+                fields |= Q(state__icontains=query) | Q(address__icontains=query) | Q(county__icontains=query)
+                fields |= Q(host_site__icontains=query) | Q(region__icontains=query) | Q(reported_genres__icontains=query)
+            elif kind == 'artists':
+                fields |= Q(aliases__icontains=query) | Q(watchlist_group__icontains=query) | Q(base_or_region__icontains=query)
         rows = rows.filter(fields)
     if kind == 'opportunities':
         year = request.GET.get('year', '')
@@ -60,16 +69,17 @@ def directory(request, kind):
         rows = rows.order_by('name')
     suppressions = SuppressionIndex(request.active_group)
     rows = [row for row in rows if not suppressions.blocked(row)]
+    config = BookingSettings.objects.get(group=request.active_group)
+    rows, distance_error = distance_filter(rows, config, request.GET.get('miles', '').strip())
     if kind == 'opportunities':
-        from .models import BookingSettings
         from .services.ranking import assess
-        config = BookingSettings.objects.get(group=request.active_group)
         for row in rows:
             row.ranking = assess(row, config)
         if request.GET.get('local_only') == 'yes':
             rows = [row for row in rows if not row.ranking['excluded'] and not row.ranking['outside_radius']]
         rows.sort(key=lambda row: (-row.ranking['score'], row.name.casefold()))
     return render(request, 'booking/directory.html', {'nav_active': 'booking', 'kind': kind,
+        'distance_error': distance_error, 'home_configured': config.home_latitude is not None,
         'page_title': {'contacts': 'Contacts', 'opportunities': 'Opportunities', 'artists': 'Peers', 'artist_gigs': 'Peer gigs'}.get(kind, kind.title()),
         'map_locations': [{'name': row.name, 'lat': float(row.latitude), 'lng': float(row.longitude),
             'url': reverse('booking:location_detail', args=[row.pk])} for row in rows
@@ -149,6 +159,12 @@ def record_detail(request, kind, record_id):
     index = SuppressionIndex(request.active_group)
     related = [(field.replace('_', ' ').title(), getattr(record, field)) for field in ['venue', 'contact', 'artist'] if getattr(record, field + '_id', None)] if kind != 'opportunities' else []
     from .models import BookingDraft
+    evidence = BookingEvidence.objects.filter(group=request.active_group, record_identity=record.identity).order_by('-created_at')
+    links = []
+    if kind in ('artists', 'locations'):
+        relation = record.locations if kind == 'artists' else record.peers
+        links = relation.filter(group=request.active_group, is_archived=False).order_by('name')
+    config = BookingSettings.objects.get(group=request.active_group)
     return render(request, 'booking/record_detail.html', {'nav_active': 'booking', 'kind': kind, 'record': record,
         'related': related,
         'locations': record.locations.filter(group=request.active_group, is_archived=False)
@@ -158,7 +174,7 @@ def record_detail(request, kind, record_id):
         'drafts': BookingDraft.objects.filter(group=request.active_group, opportunity=record).order_by('-created_at') if kind == 'opportunities' else [],
         'can_edit': role in EDIT_ROLES and not record.is_archived,
         'is_manager': role == BookingMembershipRole.Role.MANAGER,
-        'evidence': BookingEvidence.objects.filter(group=request.active_group, record_identity=record.identity).order_by('-created_at'),
+        'evidence': evidence, 'imported_links': links, 'home_distance': record_distance(config, record),
         'followups': BookingFollowUp.objects.filter(group=request.active_group, opportunity=record).order_by('due_date') if kind == 'opportunities' else [],
         'followup_form': FollowUpForm(), 'merge_targets': record_model(kind).objects.filter(group=request.active_group, is_archived=False).exclude(pk=record.pk).order_by('name')[:200]})
 
@@ -261,6 +277,8 @@ def export_records(request):
     from .models import BookingContactLocation
     data['contact_locations'] = list(BookingContactLocation.objects.filter(group=request.active_group)
         .values('contact_id', 'location_id'))
+    data['peer_locations'] = list(RECORDS['artists'].objects.filter(group=request.active_group,
+        locations__group=request.active_group).values(peer_id=F('pk'), location_id=F('locations__pk')))
     for label, model in [('evidence', BookingEvidence), ('suppressions', BookingSuppression), ('reminders', BookingFollowUp)]:
         data[label] = [model_to_dict(row) for row in model.objects.filter(group=request.active_group)]
     response = HttpResponse(json.dumps(data, cls=DjangoJSONEncoder, indent=2), content_type='application/json')

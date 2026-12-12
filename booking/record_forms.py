@@ -36,7 +36,8 @@ class ContactForm(RecordForm):
 
     class Meta:
         model = BookingContact
-        fields = ['name', 'website', 'tags', 'notes', 'email', 'phone', 'locations']
+        fields = ['name', 'website', 'tags', 'notes', 'email', 'phone', 'contact_preference', 'booking_form',
+            'contact_form', 'facebook', 'instagram', 'email_source_url', 'phone_source_url', 'checked_on', 'locations']
 
     def __init__(self, *args, group, **kwargs):
         super().__init__(*args, group=group, **kwargs)
@@ -62,7 +63,9 @@ class LocationForm(RecordForm):
 
     class Meta:
         model = BookingLocation
-        fields = ['name', 'location_type', 'address', 'city', 'state', 'website', 'tags', 'notes', 'contact', 'longitude', 'latitude', 'location_evidence']
+        fields = ['name', 'location_type', 'host_site', 'address', 'city', 'state', 'county', 'region', 'website',
+            'capacity', 'reported_genres', 'tags', 'notes', 'contact', 'longitude', 'latitude', 'address_original',
+            'geocoded_address', 'address_status', 'location_evidence', 'checked_on']
 
 
 class OpportunityForm(RecordForm):
@@ -101,7 +104,7 @@ class OpportunityForm(RecordForm):
 class ArtistForm(RecordForm):
     class Meta:
         model = BookingArtistReference
-        fields = COMMON + ['genres']
+        fields = COMMON + ['genres', 'watchlist_group', 'aliases', 'base_or_region', 'fit', 'schedule_url', 'locations']
 
 
 class ArtistGigForm(RecordForm):
