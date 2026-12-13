@@ -5,8 +5,13 @@
 <div class="section-header"><h1 class="page-title">Booking · Import leads</h1></div>
 <div class="feature-content">
   <p><strong>{{ filename }}</strong> · {{ row_count }} row{{ row_count|pluralize }}</p>
+  {% if destination == 'direct' %}
+  <h2>Import directly into {{ request.active_group.name }}</h2>
+  <p>Use this option for a trusted file. BandMate will save records immediately, including matching pending suggestions from earlier imports. It fills empty fields and preserves existing values.</p>
+  <p>Incomplete opportunities and conflicts stay in Review. If a date or contact is missing, BandMate still saves the available location and contact details. OpenCage can look up missing coordinates when configured.</p>
+  {% endif %}
   {% if choices %}<h2>Optional columns</h2>{% endif %}
-  {% if destination == 'review' %}
+  {% if destination != 'queue' %}
   {% if peer_file %}
   <p>BandMate imports each peer’s ID, band name and artist website. Keep <strong>linked_master_lead_ids</strong> to link accepted peers and locations.</p>
   {% else %}
@@ -19,6 +24,7 @@
   <form method="post" class="wiz-form" data-column-form>
     {% csrf_token %}
     <input type="hidden" name="preview" value="{{ preview }}">
+    <input type="hidden" name="action" value="confirm_import">
     {% if choices %}
     <div class="feature-actions" data-column-controls hidden>
       <button type="button" class="btn btn-secondary" data-select="all">Select all</button>
@@ -34,10 +40,11 @@
     {% endfor %}
     {% endif %}
     <div class="feature-actions">
-      <button type="submit" name="action" value="confirm_import" class="btn btn-add">{% if destination == 'review' %}Import to Review{% else %}Queue for Lead Search{% endif %}</button>
+      <button type="submit" class="btn btn-add">{% if destination == 'direct' %}Import directly{% elif destination == 'review' %}Import to Review{% else %}Queue for Lead Search{% endif %}</button>
       <a href="{% url 'booking:leads' %}">Cancel</a>
     </div>
+    <p data-import-progress role="status" hidden><progress aria-label="Importing"></progress> Importing records… Leave this page open until the import finishes.</p>
   </form>
 </div>
-{% if choices %}<script defer src="{% static 'booking/import_columns.js' %}"></script>{% endif %}
+<script defer src="{% static 'booking/import_columns.js' %}?v=2"></script>
 {% endblock %}

@@ -5,6 +5,7 @@
   <h1 class="page-title">{{ candidate.title }}</h1>
   <p>{{ candidate.run.get_kind_display }} · {{ candidate.status|capfirst }}</p>
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if candidate.status == 'pending' and candidate.analysis.import_notice %}<p role="status">{{ candidate.analysis.import_notice }}</p>{% endif %}
   {% if proposal.kind != 'opportunity' %}{% if proposal.city or proposal.genres %}<p>{{ proposal.city }}{% if proposal.city and proposal.genres %} · {% endif %}{{ proposal.genres }}</p>{% endif %}{% endif %}
   {% if proposal.website %}<p><a href="{{ proposal.website }}" rel="noopener noreferrer">Suggested website</a></p>{% endif %}
   {% if proposal.kind == 'peer' %}{% include 'booking/record_research_fields.html' with item=proposal kind='artists' %}{% endif %}

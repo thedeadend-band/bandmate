@@ -164,12 +164,13 @@ def promote_contact_only(candidate, actor):
     checked_save(ContactForm, BookingContact, candidate.group, actor, contact, index, candidate)
 
 
-def promote(candidate, actor, *, contact_id='', contact_name='', contact_email='', event_date=''):
-    """Called with the candidate's band locked in the enclosing transaction."""
+def promote(candidate, actor, *, contact_id='', contact_name='', contact_email='', event_date='',
+            direct_import=False, index=None):
+    """Promote under the band lock. Direct imports can save linked records before a gig date is known."""
     from datetime import date
 
     group, data = candidate.group, candidate.proposed
-    index = SuppressionIndex(group)
+    index = index or SuppressionIndex(group)
     if proposal_is_blocked(index, data, candidate.source_ref if candidate.source_type in ('ai_search', 'lead_import') else ''):
         raise ValidationError('A source or linked record is suppressed.')
     kind = data['kind']
@@ -192,6 +193,8 @@ def promote(candidate, actor, *, contact_id='', contact_name='', contact_email='
         matching = matched_record(BookingContact, group, proposed_contact)
         if matching and any(location.contacts.filter(pk=matching.pk).exists() for location in locations):
             checked_save(ContactForm, BookingContact, group, actor, proposed_contact, index, candidate)
+        elif direct_import and any(location.contacts.exists() for location in locations):
+            raise ValidationError('This location already has a different booking contact. Review the suggested contact before saving.')
     contact = locations[0].contacts.filter(group=group, is_archived=False).first() if kind == 'opportunity' else None
     if kind == 'opportunity' and not contact and contact_id:
         if not contact_id.isascii() or not contact_id.isdigit() or len(contact_id) > 18:
@@ -213,6 +216,8 @@ def promote(candidate, actor, *, contact_id='', contact_name='', contact_email='
     if kind != 'opportunity':
         return None
 
+    if direct_import and (not contact or not data.get('event_date')):
+        return None
     if not contact or index.blocked(contact, sending=True):
         raise ValidationError('Choose or enter a booking contact before confirming this opportunity.')
     try:

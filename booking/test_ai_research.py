@@ -163,6 +163,89 @@ class ManualAIResearchTests(TestCase):
         return self.client.post(reverse('booking:leads'), {'action': 'import', 'destination': destination,
             'export': SimpleUploadedFile(name, body.encode())}, follow=True)
 
+    def direct_import(self, rows, columns=()):
+        url = reverse('booking:leads')
+        preview = self.client.post(url, {'action': 'preview_import', 'destination': 'direct',
+            'export': SimpleUploadedFile('data.json', json.dumps(rows).encode())})
+        self.assertContains(preview, 'Import directly into Local Band')
+        return self.client.post(url, {'action': 'confirm_import', 'preview': preview.context['preview'],
+            'columns': columns}, follow=True)
+
+    def test_direct_csv_requires_confirmation_and_imports_only_matching_pending_records(self):
+        self.assertContains(self.client.get(reverse('booking:leads')), 'Import directly (skip Review)')
+        header = 'lead_id,name,kind,official_url,capacity,region,contact_email\n'
+        stage = f'stage,Main Stage,venue,{SOURCE},300,North,hello@stage.example\n'
+        other = f'other,Leave Pending,venue,{SOURCE},400,South,other@stage.example\n'
+        self.upload_export('venues.csv', header + stage + other, 'review')
+        page = self.upload_export('stage.csv', header + stage, 'direct')
+        self.assertContains(page, 'Import directly into Local Band')
+        self.assertFalse(BookingLocation.objects.exists())
+        data = {'action': 'confirm_import', 'preview': page.context['preview'], 'columns': ['capacity']}
+        url = reverse('booking:leads')
+        self.assertContains(self.client.post(url, data, follow=True), '1 imported directly.')
+        venue = BookingLocation.objects.get()
+        self.assertEqual((venue.capacity, venue.region), (300, ''))
+        self.assertEqual(venue.contacts.get().email, 'hello@stage.example')
+        self.assertEqual(BookingCandidate.objects.get(status='pending').title, 'Leave Pending')
+        self.assertContains(self.client.post(url, data, follow=True), '1 duplicates skipped')
+        self.assertEqual(BookingLocation.objects.count(), 1)
+        self.assertFalse(BookingJob.objects.exists())
+
+    def test_direct_import_links_peers_and_saves_incomplete_opportunity_location(self):
+        peer = {'peer_id': 'artist', 'band': 'North Sound', 'linked_master_lead_ids': 'park'}
+        self.upload_export('artist.json', json.dumps([peer]), 'review')
+        self.assertContains(self.direct_import([peer], ['linked_master_lead_ids']), '1 imported directly.')
+        event = {'lead_id': 'park', 'name': 'Summer Sounds', 'kind': 'series', 'official_url': SOURCE,
+            'season': '2027', 'status': 'open', 'apply_url': SOURCE, 'contact_email': 'parks@city.example'}
+        complete = dict(event, lead_id='hall', name='Winter Fair', performance_date='2027-12-01')
+        result = self.direct_import([event, complete, complete])
+        self.assertContains(result, '1 imported directly.')
+        self.assertContains(result, '1 duplicates skipped')
+        self.assertEqual(BookingOpportunity.objects.get().name, 'Winter Fair')
+        self.assertEqual(BookingArtistReference.objects.get().locations.get().name, 'Summer Sounds')
+        self.assertEqual(BookingContact.objects.get().locations.count(), 2)
+        pending = BookingCandidate.objects.get(status='pending')
+        self.assertContains(self.client.get(reverse('booking:candidate', args=[pending.pk])), 'Location saved')
+        self.assertEqual(self.confirm(pending).status_code, 302)
+        self.assertEqual(BookingOpportunity.objects.count(), 2)
+        self.assertEqual(BookingLocation.objects.count(), 2)
+        self.assertEqual(BookingContact.objects.count(), 1)
+
+    def test_direct_import_respects_rejections_suppressions_and_conflicts(self):
+        from .models import BookingSuppression
+        venue = {'name': 'Rejected', 'kind': 'venue', 'official_url': SOURCE}
+        self.upload_export('rejected.json', json.dumps([venue]), 'review')
+        BookingCandidate.objects.update(status='rejected')
+        BookingSuppression.objects.create(group=self.group, kind='domain', value='blocked.example')
+        blocked = dict(venue, name='Blocked', official_url='https://blocked.example/')
+        conflict = dict(venue, name='Conflict', contact_email='archived@stage.example')
+        BookingContact.objects.create(group=self.group, name='Archived', email=conflict['contact_email'], is_archived=True)
+        result = self.direct_import([venue, blocked, conflict, dict(venue, name='Valid')])
+        self.assertContains(result, '1 suppressed')
+        self.assertEqual(BookingLocation.objects.get().name, 'Valid')
+        self.assertEqual(BookingCandidate.objects.get(status='pending').title, 'Conflict')
+        self.assertEqual(BookingCandidate.objects.get(status='rejected').title, 'Rejected')
+
+    def test_direct_import_invalid_row_rolls_back_file(self):
+        venue = {'name': 'Venue', 'kind': 'venue', 'official_url': SOURCE}
+        result = self.direct_import([venue, dict(venue, name='Invalid', latitude='123')])
+        self.assertContains(result, 'Row 2')
+        self.assertFalse(BookingLocation.objects.exists())
+        self.assertFalse(BookingCandidate.objects.exists())
+
+    def test_direct_import_defers_contact_conflict_without_modifying_existing_venue(self):
+        venue = BookingLocation.objects.create(group=self.group, name='Hall')
+        contact = BookingContact.objects.create(group=self.group, name='Buyer', email='buyer@hall.example')
+        BookingContactLocation.objects.create(group=self.group, location=venue, contact=contact)
+        result = self.direct_import([{'name': 'Hall', 'kind': 'venue', 'official_url': SOURCE,
+            'address': '123 Main St', 'contact_email': 'someone@hall.example'}])
+        self.assertContains(result, 'Awaiting Review · 1')
+        venue.refresh_from_db()
+        self.assertEqual(venue.address, '')
+        self.assertEqual(venue.contacts.get(), contact)
+        pending = BookingCandidate.objects.get(status='pending')
+        self.assertIn('different booking contact', pending.analysis['import_notice'])
+
     def test_import_sourced_leads_into_review_without_ai(self):
         self.config.ai_enabled = False
         self.config.save()

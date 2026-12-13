@@ -21,17 +21,25 @@ notes does not silently refresh a date's verification timestamp.
 
 ## Import a watchlist and location list
 
-Under **Booking → Leads → Import leads**, upload each CSV or JSON file separately
-and choose **Review peers, locations and opportunities**. The preview preselects
-the supported directory fields. Leave other research columns unchecked to exclude
-them from saved evidence. Importing to Review uses no OpenAI requests. The other
-destination, **Lead Search**, queues selected text for AI research.
+Under **Booking → Leads → Import leads**, upload each CSV or JSON file separately.
+Choose a destination, click **Continue**, and check the selected columns. The
+preview preselects supported directory fields. Unchecked columns are discarded.
 
-Accept the suggestions in either order. A peer's `linked_master_lead_ids` lists
+- **Review peers, locations and opportunities** lets you accept or reject each suggestion.
+- **Import directly (skip Review)** saves trusted records when you click **Import directly**.
+  It also accepts matching pending imports from the file. Existing values are preserved
+  and empty fields can be filled. Only incomplete opportunities and conflicts need
+  individual review. When a performance date or contact is missing, the available
+  location and contact details are still saved. Malformed files show a row error
+  and roll back the upload.
+- **Research these leads with Lead Search** queues selected text for AI research.
+  The first two destinations use no OpenAI requests.
+
+Import the files in either order. A peer's `linked_master_lead_ids` lists
 semicolon-separated location `lead_id` values. Links become active when both records
 are approved in the same band. Open the suggestion to supply any missing performance
-date or booking contact. Reimporting identical rows skips them. Changed rows update
-pending suggestions or return to Review after acceptance.
+date or booking contact. Reimporting identical accepted rows skips them. Rejected
+rows stay rejected. Suppressions apply to both direct and reviewed imports.
 
 ## Home base and outreach
 

@@ -9,11 +9,13 @@ from pathlib import Path
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from booking.models import BookingCandidate, BookingContact, BookingLead, BookingResearchRun
+from player.group_permissions import audit
 from .ai_research import valid_url
-from .ai_review import proposal_is_blocked
+from .ai_review import promote, proposal_is_blocked
 from .records import SuppressionIndex, digest, normalized
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -279,7 +281,33 @@ def review_proposal(row):
     return digest(json.dumps(['lead_import', *identity])), proposal, source
 
 
-def import_for_review(group, actor, entries):
+def import_directly(candidate, actor, index):
+    """Keep conflicts pending without committing part of a conflicting row."""
+    try:
+        with transaction.atomic():
+            opportunity = promote(candidate, actor, direct_import=True, index=index)
+            if candidate.proposed['kind'] == 'opportunity' and opportunity is None:
+                notice = ('Location saved. Choose a booking contact to finish importing this opportunity.'
+                    if candidate.proposed.get('event_date') else
+                    'Location saved. Enter a performance date and check the booking contact to finish importing this opportunity.')
+            else:
+                candidate.opportunity = opportunity
+                candidate.status = 'accepted'
+                candidate.analysis = {}
+                candidate.save(update_fields=['opportunity', 'status', 'analysis'])
+                audit(candidate.group, actor, 'booking.candidate.accepted', candidate.pk, new='direct_import')
+                return True
+    except ValidationError as exc:
+        notice = ' '.join(exc.messages)
+    except IntegrityError:
+        notice = 'This suggestion conflicts with an existing record.'
+    candidate.analysis = {'import_notice': notice}
+    candidate.save(update_fields=['analysis'])
+    return False
+
+
+def import_records(group, actor, entries, *, direct=False):
+    """Validate the whole file under the band lock before promoting any rows."""
     index = SuppressionIndex(group)
     previous = {}
     for candidate in BookingCandidate.objects.filter(group=group, source_type='lead_import').order_by('pk').iterator():
@@ -287,6 +315,7 @@ def import_for_review(group, actor, entries):
         previous[key] = candidate
     run = None
     new_rows = []
+    to_import = {}
     duplicates = blocked = updated = 0
     for number, row in enumerate(entries, 1):
         try:
@@ -304,28 +333,40 @@ def import_for_review(group, actor, entries):
         existing = previous.get(key)
         if existing:
             if existing.content_hash == content_hash or existing.status not in ('pending', 'accepted'):
-                duplicates += 1
+                if direct and existing.status == 'pending' and key not in to_import:
+                    to_import[key] = existing
+                else:
+                    duplicates += 1
                 continue
             if existing.status == 'pending':
                 existing.proposed, existing.source_ref, existing.title = proposal, source, proposal['name']
                 existing.excerpt, existing.content_hash = excerpt, content_hash
+                existing.analysis = {}
                 if existing.pk:
-                    existing.save(update_fields=['proposed', 'source_ref', 'title', 'excerpt', 'content_hash'])
+                    existing.save(update_fields=['proposed', 'source_ref', 'title', 'excerpt', 'content_hash', 'analysis'])
+                if direct:
+                    to_import[key] = existing
                 updated += 1
                 continue
         if run is None:
             now = timezone.now()
             run = BookingResearchRun.objects.create(group=group, actor=actor, kind='lead_import', status='succeeded',
                 expires_at=now, completed_at=now)
-        # Preserve accepted evidence. Changed rows must be reviewed again.
+        # Preserve the original evidence when a previously accepted row changes.
         source_key = digest(f'{key}:{existing.pk}') if existing else key
         candidate = BookingCandidate(group=group, run=run, source_key=source_key, source_type='lead_import',
             source_ref=source, title=proposal['name'], proposed=proposal, excerpt=excerpt, content_hash=content_hash)
         new_rows.append(candidate)
         previous[key] = candidate
+        if direct:
+            to_import[key] = candidate
     added = len(new_rows)
     if run:
         BookingCandidate.objects.bulk_create(new_rows)
         run.processed = added
         run.save(update_fields=['processed'])
+    if direct:
+        saved = sum(import_directly(candidate, actor, index) for candidate in to_import.values())
+        return (f'{saved} imported directly. Awaiting Review · {len(to_import) - saved}. '
+            f'{duplicates} duplicates skipped. {blocked} suppressed.')
     return f'{added} added to Review. {updated} pending suggestions updated. {duplicates} duplicates skipped. {blocked} suppressed.'

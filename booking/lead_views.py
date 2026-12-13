@@ -14,7 +14,7 @@ from .models import BookingLead
 from .permissions import require_booking
 from .services.ai_research import pending_leads
 from .services.imports import purge_messages
-from .services.lead_import import PREFERRED_COLUMNS, column_choices, import_for_review, queue_export, read_export, select_columns
+from .services.lead_import import PREFERRED_COLUMNS, column_choices, import_records, queue_export, read_export, select_columns
 from .services.records import lock_band
 
 
@@ -29,6 +29,7 @@ class LeadForm(forms.ModelForm):
 class LeadImportForm(forms.Form):
     export = forms.FileField(label='CSV or JSON file', widget=forms.FileInput(attrs={'accept': '.csv,.json'}))
     destination = forms.ChoiceField(choices=[('review', 'Review peers, locations and opportunities'),
+        ('direct', 'Import directly (skip Review)'),
         ('queue', 'Research these leads with Lead Search')])
 
     def clean_export(self):
@@ -61,7 +62,7 @@ def leads(request):
         destination = import_form.cleaned_data['destination']
         choices = column_choices(entries)
         directory_export = any(isinstance(row, dict) and ('peer_id' in row or 'lead_id' in row) for row in entries)
-        if action == 'preview_import':
+        if action == 'preview_import' or destination == 'direct':
             preview = signing.dumps({'destination': destination, 'rows': entries}, salt=salt, compress=True)
             return render(request, 'booking/import_columns.html', {'nav_active': 'booking', 'preview': preview,
                 'preferred_columns': PREFERRED_COLUMNS, 'select_all': destination == 'queue' and not directory_export,
@@ -74,8 +75,8 @@ def leads(request):
             with transaction.atomic():
                 lock_band(group)
                 require_booking(request.user, group)
-                if destination == 'review':
-                    result = import_for_review(group, request.user, entries)
+                if destination in ('review', 'direct'):
+                    result = import_records(group, request.user, entries, direct=destination == 'direct')
                 else:
                     added = queue_export(group, request.user, entries)
                     result = f'{added} lead{"s" if added != 1 else ""} queued. {len(entries) - added} duplicate rows skipped.'
