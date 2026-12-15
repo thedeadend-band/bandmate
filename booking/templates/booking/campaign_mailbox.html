@@ -4,7 +4,7 @@
     Gmail · <strong>{{ account.mailbox }}</strong>
     {% if not sending_enabled %} · Sending is disabled on this server.
     {% elif not can_send %} · Read-only access.
-    {% else %} · {{ window.used }} of {{ window.limit }} emails counted in the last 24 hours.
+    {% else %} · Up to {{ window.limit }} email{{ window.limit|pluralize }} per 24 hours · {{ window.used }} used.
       {% if window.next_slot %}Next slot {% local_timestamp window.next_slot %}.{% endif %}
     {% endif %}
     {% if not can_draft %}

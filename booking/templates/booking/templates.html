@@ -3,10 +3,7 @@
 {% block extra_head %}<link rel="stylesheet" href="{% static 'booking/campaign.css' %}">{% endblock %}
 {% block title %}Booking · Outreach{% endblock %}
 {% block content %}
-<div class="section-header">
-  <h1 class="page-title">Booking · Outreach</h1>
-  <a class="btn btn-add" href="{% url 'booking:template_new' %}">+ Email template</a>
-</div>
+<h1 class="page-title">Booking · Outreach</h1>
 <section class="booking-panel campaign-panel" id="campaigns">
   <div class="campaign-heading">
     <h2>Email campaigns</h2>
@@ -32,13 +29,18 @@
   {% endif %}
 </section>
 <section class="booking-panel" id="epk">
-  <h2>EPK</h2>
+  <div class="campaign-heading">
+    <h2>EPK</h2>
+    {% if is_manager %}<a class="btn btn-add" href="{% url 'booking:epk_edit' %}">Edit EPK link</a>{% endif %}
+  </div>
   {% if epk_url %}<p><a href="{{ epk_url }}" target="_blank" rel="noopener noreferrer">{{ epk_url }}</a></p>
   {% else %}<p>No EPK link saved.</p>{% endif %}
-  {% if is_manager %}<a class="btn btn-secondary" href="{% url 'booking:epk_edit' %}">Edit EPK link</a>{% endif %}
 </section>
 <section class="booking-panel">
-  <h2>Email templates</h2>
+  <div class="campaign-heading">
+    <h2>Email templates</h2>
+    <a class="btn btn-add" href="{% url 'booking:template_new' %}">+ Email template</a>
+  </div>
   <div class="feature-table-scroll">
     <table class="feature-table">
       <thead><tr><th>Template</th><th>Location type</th><th>Version</th><th>Actions</th></tr></thead>
