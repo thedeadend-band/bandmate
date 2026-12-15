@@ -7,7 +7,7 @@ from calendar_integrations.services.google import ProviderError, http_json
 from bandmate.credential_vault import unseal
 from booking.models import (BookingDraft, BookingSettings, BookingOpenAICredential, BookingAIUsage,
     BookingBudgetReservation)
-from . import budgets
+from . import budgets, email_html
 from .extraction import pricing, cost
 from .imports import live_run
 from .outreach import eligible, fingerprint
@@ -27,7 +27,10 @@ def draft_scope(group, draft_id):
         eligible(draft)
     except ValidationError:
         raise ProviderError('draft_suppressed_or_invalid') from None
-    paragraphs = [p.strip() for p in draft.body.replace('\r\n', '\n').split('\n\n') if p.strip()]
+    if draft.is_html:
+        paragraphs = [email_html.plain_text(block) for block in email_html.paragraphs(draft.body)]
+    else:
+        paragraphs = [p.strip() for p in draft.body.replace('\r\n', '\n').split('\n\n') if p.strip()]
     if not paragraphs or len(paragraphs) > 20:
         raise ProviderError('draft_paragraph_limit')
     config = BookingSettings.objects.get(group=group)
@@ -105,8 +108,15 @@ def arrange(job):
         with transaction.atomic():
             lock_band(job.group)
             live(job)
-            BookingDraft.objects.filter(group=job.group, pk=scope['draft_id'], status='draft', revision=scope['revision']).update(
-                ai_suggestion={'body': '\n\n'.join(evidence['paragraphs'][i] for i in ids), 'scope': scope,
+            drafts = BookingDraft.objects.filter(group=job.group, pk=scope['draft_id'], status='draft', revision=scope['revision'])
+            draft = drafts.get()
+            if draft.is_html:
+                blocks = email_html.paragraphs(draft.body)
+                suggestion = ''.join(blocks[int(i)] for i in ids)
+            else:
+                suggestion = '\n\n'.join(evidence['paragraphs'][i] for i in ids)
+            drafts.update(
+                ai_suggestion={'body': suggestion, 'scope': scope,
                     'run_id': run.pk, 'model': scope['model']})
             run.processed = 1
             run.save(update_fields=['processed'])

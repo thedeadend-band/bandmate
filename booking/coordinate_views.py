@@ -7,6 +7,7 @@ from calendar_integrations.services.google import ProviderError
 from .models import BookingLocation, BookingSettings
 from .permissions import require_booking
 from .services.coordinates import coordinate_values, latest_lookup, queue_coordinates
+from .services.geography import home_distance, location_map_data
 
 
 @login_required
@@ -24,7 +25,11 @@ def coordinates(request, record_id=None):
     else:
         run = latest_lookup(group, target)
     latitude, longitude = coordinate_values(target)
+    details = {}
+    if isinstance(target, BookingLocation) and latitude is not None and longitude is not None:
+        details = {'map': location_map_data(target), 'distance': home_distance(group.booking_settings, target)}
     return JsonResponse({'status': run.status if run else 'idle', 'error': run.last_error_code if run else '',
+        **details,
         'latitude': latitude, 'longitude': longitude, 'evidence': getattr(target, 'location_evidence', ''),
         'geocoded_address': getattr(target, 'geocoded_address', ''),
         'address_original': getattr(target, 'address_original', ''),

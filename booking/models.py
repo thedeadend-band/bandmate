@@ -621,6 +621,7 @@ class BookingTemplateVersion(BandRecord):
     number = models.PositiveIntegerField()
     subject = models.CharField(max_length=300)
     body = models.TextField(max_length=12000)
+    is_html = models.BooleanField(default=False)
     created_by = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
 
     class Meta:
@@ -642,6 +643,7 @@ class BookingDraft(BandRecord):
     bcc = models.JSONField(default=list, blank=True)
     subject = models.CharField(max_length=300)
     body = models.TextField(max_length=12000)
+    is_html = models.BooleanField(default=False)
     # Human-reviewed substitution values/provenance, not an AI approval.
     context = models.JSONField(default=dict, blank=True)
     ai_suggestion = models.JSONField(default=dict, blank=True)

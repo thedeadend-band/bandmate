@@ -1,5 +1,7 @@
 import json
+import re
 from datetime import date
+from urllib.parse import urlencode
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
@@ -14,9 +16,10 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from player.group_permissions import audit
 from .permissions import require_booking
-from .models import BookingArtistGig, BookingSettings, BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression
+from .models import BookingArtistGig, BookingContact, BookingSettings, BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression
 from .record_forms import FORMS, FollowUpForm, SuppressionForm
-from .services.geography import distance_filter, record_distance
+from .services.directory import LINK_COLUMNS, contact_links, sort_directory
+from .services.geography import distance_filter, location_map_data, record_distance
 from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band
 
 
@@ -31,6 +34,9 @@ def visible_rows(group, kind):
     relations = [f.name for f in rows.model._meta.fields if f.is_relation and f.name != 'group']
     if kind in ('contacts', 'artists'):
         rows = rows.prefetch_related('locations')
+    if kind == 'locations':
+        rows = rows.prefetch_related(Prefetch('contacts', to_attr='linked_contacts',
+            queryset=BookingContact.objects.filter(group=group, is_archived=False)))
     if kind == 'artists':
         rows = rows.prefetch_related(Prefetch('bookingartistgig_set',
             queryset=BookingArtistGig.objects.filter(group=group, is_archived=False).select_related('venue')))
@@ -66,11 +72,22 @@ def directory(request, kind):
             rows = rows.filter(stage=request.GET['stage'])
         rows = rows.order_by('-priority', 'verified_deadline', 'name')
     else:
-        rows = rows.order_by('name')
+        rows = rows.order_by('name', 'pk')
     suppressions = SuppressionIndex(request.active_group)
     rows = [row for row in rows if not suppressions.blocked(row)]
     config = BookingSettings.objects.get(group=request.active_group)
-    rows, distance_error = distance_filter(rows, config, request.GET.get('miles', '').strip())
+    miles = '' if kind == 'contacts' else request.GET.get('miles', '').strip()
+    rows, distance_error = distance_filter(rows, config, miles)
+    sorting = {}
+    if kind in ('locations', 'contacts'):
+        if kind == 'locations':
+            for row in rows:
+                row.city_state = ', '.join(filter(None, (row.city, row.state)))
+                row.booking_contact = next((contact for contact in row.linked_contacts
+                    if not suppressions.blocked(contact)), None)
+        elif request.GET.get('sort') in LINK_COLUMNS:
+            contact_links(request.active_group, rows)
+        sorting = sort_directory(rows, kind, request.GET, config.home_latitude is not None)
     if kind == 'opportunities':
         from .services.ranking import assess
         for row in rows:
@@ -78,13 +95,25 @@ def directory(request, kind):
         if request.GET.get('local_only') == 'yes':
             rows = [row for row in rows if not row.ranking['excluded'] and not row.ranking['outside_radius']]
         rows.sort(key=lambda row: (-row.ranking['score'], row.name.casefold()))
-    return render(request, 'booking/directory.html', {'nav_active': 'booking', 'kind': kind,
+    page = Paginator(rows, 30).get_page(request.GET.get('page'))
+    if kind == 'contacts' and sorting['sort'] not in LINK_COLUMNS:
+        contact_links(request.active_group, page.object_list)
+    if sorting:
+        for row in page:
+            row.directory_tags = row.tags.replace('_', ' ')
+    params = {'q': query, 'miles': miles}
+    if sorting:
+        params.update(sort=sorting['sort'], dir=sorting['direction'])
+    if kind == 'opportunities':
+        params.update({key: request.GET.get(key) for key in ('year', 'stage', 'local_only')})
+    return render(request, 'booking/directory.html', {'nav_active': 'booking', 'kind': kind, **sorting, 'miles': miles,
+        'page_query': urlencode({key: value for key, value in params.items() if value}),
         'distance_error': distance_error, 'home_configured': config.home_latitude is not None,
         'page_title': {'contacts': 'Contacts', 'opportunities': 'Opportunities', 'artists': 'Peers', 'artist_gigs': 'Peer gigs'}.get(kind, kind.title()),
         'map_locations': [{'name': row.name, 'lat': float(row.latitude), 'lng': float(row.longitude),
             'url': reverse('booking:location_detail', args=[row.pk])} for row in rows
             if row.latitude is not None and row.longitude is not None] if kind == 'locations' else [],
-        'page': Paginator(rows, 30).get_page(request.GET.get('page')), 'query': query,
+        'page': page, 'query': query,
         'stage_choices': BookingOpportunity.Stage.choices, 'can_edit': role in EDIT_ROLES,
         'is_manager': role == BookingMembershipRole.Role.MANAGER, 'kinds': RECORDS})
 
@@ -149,6 +178,35 @@ def edit_record(request, kind, record_id=None):
         'title': ('Edit ' if record_id else 'Add ') + labels.get(kind, kind.rstrip('s'))}, status=status)
 
 
+def location_details(record, index, evidence):
+    address = (record.address or record.geocoded_address or record.address_original).strip()
+    for part in (record.city, record.state):
+        if part and not re.search(r'(?<!\w)' + re.escape(part) + r'(?!\w)', address, re.I):
+            address = f'{address}, {part}' if address else part
+    group = record.group
+    contact = record.contacts.filter(group=group, is_archived=False).first()
+    host = record.host_site if record.host_site.strip().casefold() != record.name.strip().casefold() else ''
+    facts = [
+        ('Host venue', host), ('Capacity', record.capacity), ('Genres', record.reported_genres),
+        ('Tags', record.tags), ('County', record.county), ('Region', record.region),
+        ('Address status', record.address_status.replace('_', ' ').capitalize()),
+        ('Last checked', record.checked_on),
+    ]
+    opportunities = BookingOpportunity.objects.filter(group=group, venue=record, is_archived=False).select_related('venue', 'contact')
+    gigs = BookingGig.objects.filter(group=group, venue=record, is_archived=False).select_related('venue', 'contact')
+    source_names = {'lead_import': 'Lead import', 'ai_search': 'AI research', 'geocode': 'OpenCage', 'gmail': 'Gmail'}
+    for item in evidence:
+        item.source_label = source_names.get(item.source_type, item.source_type.replace('_', ' ').capitalize())
+        item.field_label = item.field_name.replace('_', ' ').capitalize()
+    return {
+        'address': address, 'street_map': location_map_data(record),
+        'facts': [(label, value) for label, value in facts if value not in (None, '')],
+        'contact': contact, 'contact_suppressed': contact and index.blocked(contact, sending=True),
+        'opportunities': [row for row in opportunities.order_by('-event_date') if not index.blocked(row)],
+        'gigs': [row for row in gigs.order_by('-event_date') if not index.blocked(row)],
+    }
+
+
 @login_required
 @require_GET
 def record_detail(request, kind, record_id):
@@ -163,14 +221,16 @@ def record_detail(request, kind, record_id):
     links = []
     if kind in ('artists', 'locations'):
         relation = record.locations if kind == 'artists' else record.peers
-        links = relation.filter(group=request.active_group, is_archived=False).order_by('name')
+        links = [row for row in relation.filter(group=request.active_group, is_archived=False).order_by('name')
+            if not index.blocked(row)]
     config = BookingSettings.objects.get(group=request.active_group)
-    return render(request, 'booking/record_detail.html', {'nav_active': 'booking', 'kind': kind, 'record': record,
+    template = 'booking/location_detail.html' if kind == 'locations' else 'booking/record_detail.html'
+    return render(request, template, {'nav_active': 'booking', 'kind': kind, 'record': record,
         'related': related,
         'locations': record.locations.filter(group=request.active_group, is_archived=False)
             if kind == 'contacts' else [],
-        'location_contacts': record.contacts.filter(group=request.active_group, is_archived=False)
-            if kind == 'locations' else [], 'blocked': index.blocked(record), 'no_contact': index.blocked(record, sending=True),
+        **(location_details(record, index, evidence) if kind == 'locations' else {}),
+        'blocked': index.blocked(record), 'no_contact': index.blocked(record, sending=True),
         'drafts': BookingDraft.objects.filter(group=request.active_group, opportunity=record).order_by('-created_at') if kind == 'opportunities' else [],
         'can_edit': role in EDIT_ROLES and not record.is_archived,
         'is_manager': role == BookingMembershipRole.Role.MANAGER,

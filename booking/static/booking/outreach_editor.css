@@ -1,0 +1,76 @@
+.wiz-form.email-form { max-width: 100%; }
+.email-editor, .email-preview {
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.email-editor:focus-within { border-color: var(--accent-blue); }
+.email-toolbar, .email-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+  padding: 6px;
+}
+.email-editor button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 6px;
+  border: 0;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 8px;
+  font-family: inherit; font-size: 1rem; font-weight: 500; line-height: 1;
+}
+.email-toolbar svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-width: 1.7; }
+.email-editor button:not(:disabled):hover, .email-editor button[aria-pressed=true] {
+  background: var(--bg-hover);
+  color: var(--accent-blue);
+}
+.email-editor button[aria-pressed=true] { box-shadow: inset 0 0 0 1px currentColor; }
+.email-editor button:disabled { opacity: .45; cursor: default; }
+.email-editor button[data-command=source] { margin-left: auto; font-size: .8rem; font-weight: 600; }
+.email-editor button[data-apply] { color: var(--accent-blue); font-weight: 600; }
+.email-link input { flex: 1 1 165px; min-width: 0; }
+.email-copy, .email-editor textarea {
+  width: 100%;
+  padding: 16px;
+  font-size: 1rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.email-editor .email-copy, .email-editor textarea {
+  display: block;
+  min-height: 18rem;
+  max-height: 65vh;
+  overflow: auto;
+  outline: none;
+  border: 0;
+  background: inherit;
+  color: inherit;
+}
+.email-editor textarea { resize: vertical; font: .9rem/1.5 monospace; }
+.email-preview { margin: 16px 0; }
+.email-copy :is(p, h2, h3, ul, ol, blockquote) { margin: 0 0 .85em; }
+.email-copy :is(ul, ol) { padding-left: 1.6em; }
+.email-copy ul { list-style: disc; }
+.email-copy ol { list-style: decimal; }
+.email-copy blockquote { padding-left: 1em; border-left: 3px solid var(--border); }
+.email-copy a { text-decoration: underline; color: var(--accent-blue); }
+.email-copy > :last-child { margin-bottom: 0; }
+.email-hint { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 10px; font-size: .8rem; line-height: 1.5; }
+.email-hint span { flex: 1 1 190px; }
+.email-form .form-group .email-hint select {
+  width: auto;
+  appearance: auto;
+  padding: 8px;
+  font-size: .88rem;
+}

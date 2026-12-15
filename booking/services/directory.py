@@ -1,0 +1,94 @@
+"""Display values and sortable columns for the Booking directories."""
+from urllib.parse import urlsplit
+
+from booking.models import BookingEvidence
+from .ai_research import valid_url
+
+
+LINK_COLUMNS = {'official_url', 'social_media_url', 'contact_url'}
+
+
+def web_link(value):
+    url = valid_url(value)
+    if not url:
+        return None
+    domain = urlsplit(url).hostname.removeprefix('www.')
+    label = {'facebook.com': 'Facebook', 'instagram.com': 'Instagram'}.get(domain, domain)
+    return {'url': url, 'label': label}
+
+
+def contact_links(group, rows):
+    # Imports keep the venue's official URL separately from the contact's website.
+    # Read the selected source columns once, including for existing imports.
+    fields = {row.identity: {} for row in rows}
+    sources = BookingEvidence.objects.filter(group=group, source_type='lead_import',
+        field_name='discovery', is_archived=False, record_identity__in=fields
+    ).order_by('-pk').values_list('record_identity', 'import_fields')
+    for identity, data in sources.iterator():
+        for key in ('official_url', 'official_website', 'social_media_url', 'contact_url'):
+            if data.get(key):
+                fields[identity].setdefault(key, data[key])
+    for row in rows:
+        data = fields[row.identity]
+        official = data.get('official_url') or data.get('official_website')
+        if not official:
+            official = next((place.website for place in row.locations.all() if place.website
+                and place.group_id == group.pk and not place.is_archived), '')
+        contact = data.get('contact_url') or row.contact_form or row.booking_form
+        if not contact and official and row.website != official:
+            contact = row.website
+        if not official and row.website != contact:
+            official = row.website
+        row.official_link = web_link(official)
+        row.contact_link = web_link(contact)
+        row.social_links = []
+        for value in (data.get('social_media_url'), row.facebook, row.instagram):
+            link = web_link(value)
+            if link and link not in row.social_links:
+                row.social_links.append(link)
+
+
+def link_key(link):
+    return (link['label'].casefold(), link['url'].casefold()) if link else None
+
+
+LOCATION_COLUMNS = {
+    'name': ('Name', lambda row: row.name),
+    'type': ('Type', lambda row: row.get_location_type_display()),
+    'city': ('City / state', lambda row: row.city_state),
+    'capacity': ('Capacity', lambda row: row.capacity),
+    'contact': ('Contact', lambda row: row.booking_contact.name if row.booking_contact else None),
+}
+CONTACT_COLUMNS = {
+    'name': ('Name', lambda row: row.name),
+    'email': ('Email', lambda row: row.email),
+    'phone': ('Phone', lambda row: ''.join(c for c in row.phone if c.isdigit())),
+    'preference': ('Preference', lambda row: row.get_contact_preference_display()),
+    'official_url': ('Official website', lambda row: link_key(row.official_link)),
+    'social_media_url': ('Social media', lambda row: tuple(map(link_key, row.social_links))),
+    'contact_url': ('Contact page', lambda row: link_key(row.contact_link)),
+}
+
+
+def sort_directory(rows, kind, params, home_configured):
+    columns = (LOCATION_COLUMNS if kind == 'locations' else CONTACT_COLUMNS).copy()
+    if home_configured:
+        columns['distance'] = ('From home' if kind == 'locations' else 'Nearest location', lambda row: row.home_distance)
+    sort = params.get('sort')
+    if sort not in columns:
+        sort = 'name'
+    descending = params.get('dir') == 'desc'
+    key = columns[sort][1]
+    # Start with the stable name order. Keep missing values last in either direction.
+    populated, missing = [], []
+    for row in rows:
+        value = key(row)
+        if value in (None, '', ()):
+            missing.append(row)
+        else:
+            populated.append((value.casefold() if isinstance(value, str) else value, row))
+    populated.sort(key=lambda pair: pair[0], reverse=descending)
+    rows[:] = [row for _, row in populated] + missing
+    headers = [{'key': field, 'label': label, 'next_dir': 'desc' if field == sort and not descending else 'asc'}
+        for field, (label, _) in columns.items()]
+    return {'headers': headers, 'sort': sort, 'direction': 'desc' if descending else 'asc'}

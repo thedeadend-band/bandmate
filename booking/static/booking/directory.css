@@ -1,0 +1,37 @@
+#booking-records { scroll-margin-top: calc(var(--navbar-h) + 12px); }
+#booking-records th, #booking-records td { padding-inline: 8px; }
+#booking-records th { padding-block: 0; white-space: nowrap; }
+#booking-records th a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 6px;
+  text-decoration: none;
+  color: color-mix(in srgb, var(--text-primary) 75%, var(--bg-card));
+}
+#booking-records th a span { font-size: 1rem; }
+#booking-records th[aria-sort] a, #booking-records th a:hover {
+  color: color-mix(in srgb, var(--accent-blue) 80%, var(--text-primary));
+}
+#booking-records td { overflow-wrap: anywhere; min-width: 6rem; }
+#booking-records td:first-child { min-width: 9rem; }
+#booking-records td a { color: color-mix(in srgb, var(--accent-blue) 72%, var(--text-primary)); text-decoration: none; }
+#booking-records td a:hover { text-decoration: underline; text-underline-offset: 3px; }
+#booking-records td small { color: color-mix(in srgb, var(--text-primary) 65%, var(--bg-card)); }
+#booking-records .directory-phone { white-space: nowrap; }
+#booking-records .directory-email { min-width: 12.25rem; font-size: .85rem; }
+#booking-records .directory-link {
+  display: inline-flex;
+  vertical-align: middle;
+  align-items: center;
+  gap: 3px;
+  font-size: .85rem;
+  line-height: 1.75;
+}
+#booking-records .directory-link span:first-child {
+  max-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#booking-records td:first-child a { font-weight: 600; }

@@ -2,6 +2,7 @@ import re
 from django import forms
 from django.core.validators import validate_email
 from .models import BookingContact, BookingEmailTemplate, BookingDraft
+from .services.email_html import clean_body
 
 PLACEHOLDERS = {'band_name', 'venue_name', 'event_name', 'organizer_name', 'prior_contact_context',
     'year', 'epk_url', 'available_dates', 'contact_name'}
@@ -15,12 +16,29 @@ def validate_template(text):
     return text
 
 
+def clean_rich_body(form, *, template=False):
+    data = form.cleaned_data
+    if data.get('is_html') and 'body' in data:
+        try:
+            data['body'] = clean_body(data['body'], template=template)
+            if template:
+                validate_template(data['body'])
+        except forms.ValidationError as exc:
+            form.add_error('body', exc)
+
+
 class TemplateForm(forms.Form):
     name = forms.CharField(max_length=200)
     category = forms.ChoiceField(label='Location type', choices=BookingEmailTemplate._meta.get_field('category').choices)
     subject = forms.CharField(max_length=300, validators=[validate_template])
-    body = forms.CharField(max_length=12000, widget=forms.Textarea, validators=[validate_template])
+    body = forms.CharField(max_length=12000, widget=forms.Textarea(attrs={'data-rich-body': 'template'}),
+                           validators=[validate_template])
+    is_html = forms.BooleanField(required=False, widget=forms.HiddenInput)
     revision = forms.IntegerField(required=False, widget=forms.HiddenInput)
+
+    def clean(self):
+        super().clean()
+        clean_rich_body(self, template=True)
 
     def clean_subject(self):
         value = self.cleaned_data['subject']
@@ -61,8 +79,9 @@ class DraftForm(forms.ModelForm):
 
     class Meta:
         model = BookingDraft
-        fields = ['to', 'cc', 'bcc', 'subject', 'body']
-        widgets = {'body': forms.Textarea(attrs={'rows': 14})}
+        fields = ['to', 'cc', 'bcc', 'subject', 'body', 'is_html']
+        widgets = {'body': forms.Textarea(attrs={'rows': 14, 'data-rich-body': 'draft'}),
+                   'is_html': forms.HiddenInput}
 
     def clean_cc(self):
         return addresses(self.cleaned_data['cc'])
@@ -78,6 +97,7 @@ class DraftForm(forms.ModelForm):
 
     def clean(self):
         data = super().clean()
+        clean_rich_body(self)
         recipients = [data.get('to', '').lower(), *data.get('cc', []), *data.get('bcc', [])]
         if len(recipients) != len(set(recipients)):
             raise forms.ValidationError('Do not repeat recipients between To, Cc and Bcc.')

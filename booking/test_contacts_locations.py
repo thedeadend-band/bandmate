@@ -52,6 +52,42 @@ class ContactLocationTests(TestCase):
         self.assertContains(response, 'No coordinates')
         self.assertNotContains(response, 'Foreign pin')
 
+    def test_location_detail_combines_address_and_links_its_booking_records(self):
+        from .models import BookingGig
+        location = BookingLocation.objects.create(group=self.band, name='Lake Park', host_site='Lake Park',
+            address='101 Main St, Shoreline, WA 98133', city='Shoreline', state='WA',
+            address_status='street_address', latitude=0, longitude=-122.345299, capacity=300)
+        contact = BookingContact.objects.create(group=self.band, name='Booking desk', email='desk@example.com',
+            phone='555-0177', booking_form='https://example.com/form')
+        BookingContactLocation.objects.create(group=self.band, contact=contact, location=location)
+        fields = dict(group=self.band, venue=location, contact=contact, event_year=2027, event_date=date(2027, 7, 10))
+        opportunity = BookingOpportunity.objects.create(name='Park series', **fields)
+        gig = BookingGig.objects.create(name='Summer show', **fields)
+        BookingOpportunity.objects.create(name='Archived entry', is_archived=True, **fields)
+        result = self.client.get(reverse('booking:location_detail', args=[location.pk]))
+        self.assertContains(result, 'Shoreline, WA', count=1)
+        self.assertNotContains(result, 'Host venue')
+        self.assertContains(result, 'Street address')
+        self.assertContains(result, 'marker=0.000000,-122.345299')
+        self.assertContains(result, 'destination=0.000000,-122.345299')
+        self.assertContains(result, 'mailto:desk@example.com')
+        self.assertContains(result, 'tel:555-0177')
+        self.assertContains(result, 'https://example.com/form')
+        self.assertContains(result, reverse('booking:record_detail', args=['opportunities', opportunity.pk]))
+        self.assertContains(result, gig.get_absolute_url())
+        self.assertNotContains(result, 'Archived entry')
+        self.assertContains(result, 'Record controls')
+        self.assertContains(result, 'Sources and address history')
+
+    def test_location_without_coordinates_never_loads_a_default_map(self):
+        location = BookingLocation.objects.create(group=self.band, name='Community Center', city='Kent', state='WA')
+        page = self.client.get(reverse('booking:record_detail', args=['locations', location.pk]))
+        self.assertContains(page, 'Kent, WA')
+        self.assertContains(page, 'Assign a contact')
+        self.assertContains(page, 'Find location coordinates')
+        self.assertNotContains(page, 'openstreetmap.org')
+        self.assertNotContains(page, 'Location details')
+
     def test_home_base_is_per_band_and_validates_coordinate_pairs(self):
         self.manager.is_staff = True
         self.manager.save()
@@ -93,11 +129,75 @@ class ContactLocationTests(TestCase):
             page = self.client.get(url, {'miles': '70'})
             self.assertContains(page, '69.1 mi')
             self.assertEqual(len(page.context['page']), 1)
+            if kind == 'contacts':
+                self.assertNotContains(page, 'Within miles of home')
+                self.assertContains(self.client.get(url, {'miles': '0'}), 'Promoter')
+                continue
             if kind == 'locations':
                 self.assertEqual([row['name'] for row in page.context['map_locations']], ['Nearby'])
                 self.assertContains(self.client.get(url), 'Unmapped')
             self.assertContains(self.client.get(url, {'miles': '69'}), 'No matching records')
             self.assertContains(self.client.get(url, {'miles': 'NaN'}), 'Enter a nonnegative distance')
+
+    def test_location_table_sorts_numeric_columns_and_links_the_assigned_contact(self):
+        BookingSettings.objects.filter(group=self.band).update(home_latitude=0, home_longitude=0)
+        near = BookingLocation.objects.create(group=self.band, name='Alpha', city='Olympia', state='WA',
+            address='123 Hidden Street', capacity=100, latitude=0, longitude=0)
+        far = BookingLocation.objects.create(group=self.band, name='Beta', city='Kent', state='WA',
+            capacity=20, location_type='festival', latitude=1, longitude=0)
+        blank = BookingLocation.objects.create(group=self.band, name='Unmapped')
+        buyer = BookingContact.objects.create(group=self.band, name='Booking desk')
+        BookingContactLocation.objects.create(group=self.band, location=far, contact=buyer)
+        url = reverse('booking:locations')
+        result = self.client.get(url, {'sort': 'capacity'})
+        self.assertEqual(list(result.context['page']), [far, near, blank])
+        self.assertNotContains(result, '123 Hidden Street')
+        self.assertContains(result, 'Olympia, WA')
+        self.assertContains(result, reverse('booking:contact_detail', args=[buyer.pk]))
+        self.assertContains(result, 'sort=capacity&amp;dir=desc')
+        self.assertContains(result, 'aria-sort="ascending"')
+        for key in ('type', 'contact', 'city'):
+            self.assertEqual(self.client.get(url, {'sort': key}).context['page'][0], far)
+        self.assertEqual(list(self.client.get(url, {'sort': 'distance', 'dir': 'desc'}).context['page']),
+            [far, near, blank])
+        self.assertEqual(list(self.client.get(url, {'sort': 'distance', 'miles': '1'}).context['page']), [near])
+
+    def test_contact_links_and_sorting_include_import_fields_and_manual_channels(self):
+        from .models import BookingEvidence
+        imported = BookingContact.objects.create(group=self.band, name='Alpha', email='z@example.org',
+            phone='(555) 901-0000', contact_preference='public_email')
+        BookingEvidence.objects.create(group=self.band, record_identity=imported.identity, field_name='discovery',
+            source_type='lead_import', import_fields={'official_url': 'https://z.example/home',
+            'social_media_url': 'https://z.example/music', 'contact_url': 'https://z.example/contact'})
+        manual = BookingContact.objects.create(group=self.band, name='Beta', email='a@example.org', phone='555-123-0000',
+            website='https://a.example/', facebook='https://facebook.com/beta', instagram='https://instagram.com/beta',
+            contact_form='https://a.example/contact', contact_preference='artist_email')
+        empty = BookingContact.objects.create(group=self.band, name='Empty')
+        url = reverse('booking:contacts')
+        response = self.client.get(url)
+        for link in ('mailto:z@example.org', 'tel:(555) 901-0000', 'https://z.example/home',
+                     'https://z.example/music', 'https://z.example/contact', 'https://facebook.com/beta',
+                     'https://instagram.com/beta', 'https://a.example/', 'https://a.example/contact'):
+            self.assertContains(response, f'href="{link}"')
+        for key in ('official_url', 'social_media_url', 'contact_url', 'email', 'phone', 'preference'):
+            with self.subTest(sort=key):
+                result = self.client.get(url, {'sort': key})
+                self.assertEqual(list(result.context['page']), [manual, imported, empty])
+                result = self.client.get(url, {'sort': key, 'dir': 'desc'})
+                self.assertEqual(list(result.context['page']), [imported, manual, empty])
+
+    def test_location_sort_precedes_pagination_and_preserves_filters(self):
+        BookingSettings.objects.filter(group=self.band).update(home_latitude=0, home_longitude=0)
+        BookingLocation.objects.bulk_create([BookingLocation(group=self.band, name=f'Room {i:02}', capacity=i,
+            latitude=0, longitude=0) for i in range(32)])
+        url = reverse('booking:locations')
+        params = {'q': 'Room', 'miles': '15', 'sort': 'capacity', 'dir': 'desc'}
+        page = self.client.get(url, params)
+        self.assertEqual(page.context['page'][0].capacity, 31)
+        self.assertContains(page, '?page=2&amp;q=Room&amp;miles=15&amp;sort=capacity&amp;dir=desc#booking-records')
+        page = self.client.get(url, {**params, 'page': 2})
+        self.assertEqual([row.capacity for row in page.context['page']], [1, 0])
+        self.assertContains(page, '?sort=capacity&amp;dir=asc&amp;q=Room&amp;miles=15#booking-records')
 
     def test_connection_settings_require_a_site_admin_in_the_band(self):
         self.assertEqual(self.client.get(reverse('admin_home')).status_code, 404)
@@ -127,6 +227,7 @@ class ContactLocationTests(TestCase):
     @override_settings(BOOKING_GEOCODER='opencage', BOOKING_OPENCAGE_KEY='mock-key',
         BOOKING_PROVIDER_DAILY_LIMIT=10, BOOKING_PROVIDER_BAND_DAILY_LIMIT=10)
     def test_manual_location_save_queues_and_persists_coordinates(self):
+        BookingSettings.objects.filter(group=self.band).update(home_latitude=47.25, home_longitude=-122.43)
         response = self.client.post(reverse('booking:record_new', args=['locations']), {
             'name': 'Loading dock', 'location_type': 'venue', 'address': '200 Dock St', 'city': 'Tacoma', 'state': 'WA',
         })
@@ -143,6 +244,8 @@ class ContactLocationTests(TestCase):
         lookup.assert_called_once_with('200 Dock St, Tacoma, WA')
         status = self.client.get(endpoint).json()
         self.assertEqual((status['status'], status['latitude'], status['longitude']), ('succeeded', '47.250000', '-122.430000'))
+        self.assertIn('marker=47.250000,-122.430000', status['map']['embed'])
+        self.assertEqual(status['distance'], 0)
         location.refresh_from_db()
         self.assertEqual(location.revision, 2)
         self.assertIn('OpenCage', location.location_evidence)

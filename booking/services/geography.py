@@ -56,6 +56,22 @@ def home_distance(config, location):
     return None if None in points else distance_miles(*points)
 
 
+def location_map_data(location):
+    """Use only the venue's saved coordinates for the hosted street map."""
+    if location.latitude is None or location.longitude is None:
+        return None
+    lat, lon = float(location.latitude), float(location.longitude)
+    point = f'{lat:.6f},{lon:.6f}'
+    # Keep the view at neighborhood scale as longitude lines converge.
+    dx = 0.005 / max(0.1, cos(radians(lat)))
+    bounds = f'{lon-dx:.6f},{lat-0.0035:.6f},{lon+dx:.6f},{lat+0.0035:.6f}'
+    return {
+        'embed': f'https://www.openstreetmap.org/export/embed.html?bbox={bounds}&layer=mapnik&marker={point}',
+        'directions': f'https://www.google.com/maps/dir/?api=1&destination={point}',
+        'coordinates': point.replace(',', ', '),
+    }
+
+
 def record_distance(config, record):
     from booking.models import BookingArtistReference, BookingCandidate, BookingContact, BookingLocation
 

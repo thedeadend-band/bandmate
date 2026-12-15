@@ -6,6 +6,7 @@ from datetime import timedelta
 from email.message import EmailMessage
 from email.policy import SMTP
 from email.utils import format_datetime
+from html import escape
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
@@ -20,6 +21,7 @@ from booking.models import (BookingMembershipRole, BookingEmailTemplate, Booking
     BookingContact)
 from booking.outreach_forms import PATTERN, validate_template
 from .geography import home_distance, record_distance
+from .email_html import clean_body, plain_text
 from .records import lock_band, SuppressionIndex, EDIT_ROLES, digest
 from .connections import GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
 
@@ -78,6 +80,8 @@ def eligible(draft, *, sending=False):
         raise ValidationError('A single-line subject and message body are required.')
     if len(draft.subject) > 300 or len(draft.body) > 12000:
         raise ValidationError('Message exceeds the permitted size.')
+    if draft.is_html and clean_body(draft.body) != draft.body:
+        raise ValidationError('Save the formatted draft again before sending.')
 
 
 @transaction.atomic
@@ -94,10 +98,12 @@ def save_template(group, actor, data, template=None):
     template.name, template.category = data['name'], data['category']
     template.full_clean()
     template.save()
-    for name in ('subject', 'body'):
-        validate_template(data[name])
+    validate_template(data['subject'])
+    is_html = data.get('is_html', False)
+    body = clean_body(data['body'], template=True) if is_html else data['body']
+    validate_template(body)
     version = BookingTemplateVersion.objects.create(group=group, template=template, number=template.revision,
-        subject=data['subject'], body=data['body'], created_by=actor)
+        subject=data['subject'], body=body, is_html=is_html, created_by=actor)
     audit(group, actor, 'booking.template.version_created', version.pk)
     return template
 
@@ -131,13 +137,18 @@ def compose(group, actor, opportunity, data, parent=None):
         version = versions.order_by('-number').first()
         if not version:
             raise ValidationError('No template version is available.')
-        def render(value):
+        def render(value, rich=False):
             validate_template(value)
             missing = [name for name in PATTERN.findall(value) if not context[name]]
             if missing:
                 raise ValidationError('Missing template values: ' + ', '.join(sorted(set(missing))))
+            if rich:
+                def substitute(match):
+                    text = escape(context[match[1]])
+                    return text.replace('\r\n', '\n').replace('\n', '<br>')
+                return clean_body(PATTERN.sub(substitute, value))
             return PATTERN.sub(lambda match: context[match[1]], value)
-        subject, body = render(version.subject), render(version.body)
+        subject, body = render(version.subject), render(version.body, version.is_html)
     else:
         subject, body = 'Booking inquiry: ' + opportunity.name, 'Hello ' + contact.name + ',\n\n'
     if parent:
@@ -145,7 +156,8 @@ def compose(group, actor, opportunity, data, parent=None):
             raise ValidationError('Choose a confirmed sent conversation for this opportunity.')
         subject = parent.snapshot['subject']
     draft = BookingDraft(group=group, opportunity=opportunity, contact=contact, template_version=version,
-        created_by=actor, to=contact.email, subject=subject, body=body, context=context, reply_to=parent)
+        created_by=actor, to=contact.email, subject=subject, body=body, is_html=bool(version and version.is_html),
+        context=context, reply_to=parent)
     eligible(draft)
     draft.full_clean()
     draft.save()
@@ -167,10 +179,14 @@ def snapshot(draft, mailbox):
         raise ValidationError('The conversation belongs to another mailbox or is not confirmed sent.')
     if parent and draft.subject != parent.snapshot['subject']:
         raise ValidationError('A threaded follow-up must retain the original subject. Start a separate draft for a new subject.')
-    return {'to': draft.to, 'cc': draft.cc, 'bcc': draft.bcc, 'subject': draft.subject, 'body': draft.body,
+    data = {'to': draft.to, 'cc': draft.cc, 'bcc': draft.bcc, 'subject': draft.subject, 'body': draft.body,
         'from': mailbox, 'draft_revision': draft.revision, 'opportunity_id': draft.opportunity_id,
         'contact_id': draft.contact_id, 'thread_id': parent.gmail_thread_id if parent else '',
         'in_reply_to': parent.rfc_message_id if parent else ''}
+    if draft.is_html:
+        data['body_html'] = clean_body(draft.body)
+        data['body'] = plain_text(data['body_html'])
+    return data
 
 
 def raw_message(data, message_id):
@@ -186,6 +202,8 @@ def raw_message(data, message_id):
         message['In-Reply-To'] = data['in_reply_to']
         message['References'] = data['in_reply_to']
     message.set_content(data['body'])
+    if 'body_html' in data:
+        message.add_alternative(data['body_html'], subtype='html')
     return base64.urlsafe_b64encode(message.as_bytes()).decode()
 
 

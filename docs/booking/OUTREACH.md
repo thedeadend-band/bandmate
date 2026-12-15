@@ -20,10 +20,19 @@ and resource revision into this draft, without private resource notes. Later edi
 or archiving do not rewrite existing drafts or approved messages. See
 [gig preparation and resources](GIG_PREPARATION.md).
 
-Editors/managers review To, Cc, Bcc, subject and plain-text body. Recipients must
-be valid distinct email addresses; Cc/Bcc each allow up to four, with nine total.
-There are no attachments, automatic uploads, sender aliases or HTML emails. Links
-remain visible in the complete plain-text preview. Saves use optimistic revisions.
+Use the **Body** toolbar to format templates and drafts or choose **HTML** to
+edit the source. The editor supports bold, italic, underline, strikethrough,
+headings, lists and links. Select text, open the link tool and choose **EPK**
+to use the draft's `{{epk_url}}` as the link destination. BandMate removes
+images, custom styles, scripts and unsupported markup. The 12,000-character
+limit includes HTML. Existing plain-text messages retain their original format.
+
+Review To, Cc, Bcc, subject and the formatted message before sending. Expand
+**Plain-text version** to check link destinations and the fallback for readers
+who disable HTML. Both parts are covered by approval and sent together through
+Gmail. Recipients must be distinct. Cc and Bcc each allow up to four addresses,
+with nine total. Attachments, automatic uploads and sender aliases are unavailable.
+Saves use optimistic revisions.
 
 Personalization fills reviewed opportunity/contact/band values into the selected
 version. Optional AI assistance selects and orders up to 20 existing paragraphs;
@@ -83,7 +92,8 @@ confirmed/declined/later-stage records are not overwritten. Errors never claim s
 A timeout, malformed confirmation or process interruption after transmission is
 `uncertain`. Lease recovery never resends. From the message page a manager can
 approve **Reconcile delivery**, which searches Sent mail for the exact RFC
-Message-ID and compares sender, all recipients, subject and decoded plain text.
+Message-ID and compares sender, all recipients, subject, decoded plain text and
+the HTML part when present.
 One exact match with SENT label confirms delivery. Missing, multiple or mismatched
 results remain uncertain; they do not prove non-delivery. The read may retrieve
 raw content for comparison but does not retain that provider payload. Inspect the

@@ -1,0 +1,39 @@
+{% load static %}
+<template id="outreach-editor">
+  <div class="email-editor">
+    <div class="email-toolbar" role="group" aria-label="Message formatting">
+      <button type="button" data-command="bold" title="Bold (Ctrl/⌘ B)" aria-label="Bold"><b>B</b></button>
+      <button type="button" data-command="italic" title="Italic (Ctrl/⌘ I)" aria-label="Italic"><i>I</i></button>
+      <button type="button" data-command="underline" title="Underline (Ctrl/⌘ U)" aria-label="Underline"><u>U</u></button>
+      <button type="button" data-command="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+      <button type="button" data-command="heading" title="Toggle heading" aria-label="Heading">H₂</button>
+      <button type="button" data-command="insertUnorderedList" title="Bulleted list" aria-label="Bulleted list">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h11M7 10h11M7 15h11M2 5h1M2 10h1M2 15h1"/></svg>
+      </button>
+      <button type="button" data-command="insertOrderedList" title="Numbered list" aria-label="Numbered list">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 6h10M8 14h10M2 5l2-1v4M2 12q2-2 3 0l-3 4h3"/></svg>
+      </button>
+      <button type="button" data-command="link" title="Insert or edit link (Ctrl/⌘ K)" aria-label="Insert or edit link">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5l2-2a5 5 0 0 1 7 7l-2 2M12 15l-2 2a5 5 0 0 1-7-7l2-2M6 14l8-8"/></svg>
+      </button>
+      <button type="button" data-command="removeFormat" title="Clear formatting and links" aria-label="Clear formatting and links">Tₓ</button>
+      <button type="button" data-command="source" title="Edit HTML source" aria-pressed="false">HTML</button>
+    </div>
+    <div class="email-link" hidden>
+      <input type="text" inputmode="url" placeholder="https://…" aria-label="Link destination" autocomplete="off">
+      {% if placeholders %}<button type="button" data-epk title="Use the EPK link">EPK</button>{% endif %}
+      <button type="button" data-apply>Apply</button>
+      <button type="button" data-unlink>Unlink</button>
+      <button type="button" data-cancel>Cancel</button>
+    </div>
+    <div class="email-copy" role="textbox" contenteditable="true" aria-multiline="true" aria-label="Body"></div>
+  </div>
+  <div class="email-hint">
+    {% if placeholders %}<select aria-label="Insert placeholder">
+      <option value="">Insert placeholder…</option>
+      {% for name in placeholders %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+    </select>{% endif %}
+    <span>Basic HTML only. Images, scripts and custom styles are removed.</span>
+  </div>
+</template>
+<script src="{% static 'booking/outreach_editor.js' %}" defer></script>

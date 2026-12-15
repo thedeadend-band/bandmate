@@ -1,5 +1,6 @@
 import json
 from datetime import timedelta
+from urllib.parse import urlencode
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError
@@ -49,6 +50,7 @@ def research(request):
                             ('opportunity', 'Opportunities'), ('', 'Other sources')]]
     return render(request, 'booking/research.html', {'nav_active': 'booking',
         'home_configured': config.home_latitude is not None, 'distance_error': error,
+        'page_query': urlencode({'miles': request.GET['miles']}) if request.GET.get('miles') else '',
         'page': page, 'review_sections': review_sections, 'structured_review_kinds': (*AI_RESEARCH_KINDS, 'lead_import')})
 
 

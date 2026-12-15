@@ -31,7 +31,7 @@ def template_edit(request, template_id=None):
     row = get_object_or_404(BookingEmailTemplate, pk=template_id, group=request.active_group) if template_id else None
     version = row.versions.order_by('-number').first() if row else None
     initial = {'name': row.name, 'category': row.category, 'revision': row.revision,
-        'subject': version.subject, 'body': version.body} if version else {}
+        'subject': version.subject, 'body': version.body, 'is_html': version.is_html} if version else {}
     form = TemplateForm(request.POST if request.method == 'POST' else None, initial=initial)
     if request.method == 'POST' and form.is_valid():
         try:

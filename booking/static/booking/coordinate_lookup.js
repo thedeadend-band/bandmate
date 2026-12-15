@@ -41,6 +41,19 @@ document.querySelectorAll('[data-coordinate-lookup]').forEach(section => {
                 evidence.hidden = !data.evidence;
                 progress.hidden = true;
                 button.hidden = true;
+                const locationPage = section.closest('.location-page');
+                if (locationPage && data.map) {
+                    const panel = locationPage.querySelector('[data-street-map]');
+                    panel.querySelector('iframe').src = data.map.embed;
+                    panel.querySelector('[data-directions]').href = data.map.directions;
+                    panel.querySelector('[data-coordinates]').textContent = data.map.coordinates;
+                    panel.hidden = false;
+                    section.closest('[data-unmapped]').hidden = true;
+                    if (data.distance != null) {
+                        locationPage.querySelector('[data-miles]').textContent = data.distance.toFixed(1);
+                        locationPage.querySelector('[data-home-distance]').hidden = false;
+                    }
+                }
                 return;
             }
             if (data.status === 'queued' || data.status === 'running') {

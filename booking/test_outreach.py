@@ -4,6 +4,8 @@ import tempfile
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlparse, parse_qs
@@ -25,6 +27,7 @@ from .models import (BookingSettings, BookingMembershipRole, BookingGmailConnect
 from .services.connections import GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
 from .services.outreach import compose, save_template, snapshot, fingerprint, approve_send, queue_read
 from .services.jobs import process_batch
+from .services.mail_delivery import matches_raw
 from .services.research_jobs import new_preview, confirm_preview
 from .services.imports import purge_messages
 from .services.records import digest
@@ -121,6 +124,93 @@ class OutreachTests(TestCase):
             {'contact': BookingContact.objects.get(group=self.b).pk})
         self.assertEqual(response.status_code, 200)
         self.assertFalse(BookingDraft.objects.exists())
+
+    def test_html_template_draft_preview_and_gmail_delivery(self):
+        url = reverse('booking:template_new')
+        self.assertContains(self.client.get(url), 'outreach_editor.js')
+        data = {'name': 'Summer pitch', 'category': 'venue', 'subject': '{{band_name}} at {{venue_name}}',
+            'is_html': 'True', 'body': '<p>Hello <b>{{contact_name}}</b></p><p><a href="{{epk_url}}">Press kit</a></p>'}
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        template = BookingEmailTemplate.objects.get()
+        self.assertTrue(template.versions.get().is_html)
+        self.assertContains(self.client.get(reverse('booking:template_edit', args=[template.pk])), '<b>{{contact_name}}</b>')
+        opportunity = BookingOpportunity.objects.get(group=self.a)
+        contact = opportunity.contact
+        contact.name = 'Sam & <strong>Pat</strong>'
+        contact.save()
+        args = {'contact': contact, 'template': template}
+        with self.assertRaisesMessage(ValidationError, 'epk_url'):
+            compose(self.a, self.editor, opportunity, args)
+        draft = compose(self.a, self.editor, opportunity, dict(args, epk_url='https://band.example/epk?a=1&b=2'))
+        self.assertTrue(draft.is_html)
+        self.assertIn('<b>Sam &amp; &lt;strong&gt;Pat&lt;/strong&gt;</b>', draft.body)
+        self.assertIn('href="https://band.example/epk?a=1&amp;b=2"', draft.body)
+        edit = reverse('booking:draft', args=[draft.pk])
+        self.assertContains(self.client.get(edit), 'data-rich-body="draft"')
+        response = self.client.post(edit, {'revision': draft.revision, 'subject': draft.subject, 'to': draft.to,
+            'is_html': 'True', 'body': draft.body + '<ul><li>Live <i>music</i></li></ul><img src="https://tracker.example">'})
+        self.assertEqual(response.status_code, 302)
+        draft.refresh_from_db()
+        self.assertTrue(draft.is_html)
+        self.assertNotIn('tracker', draft.body)
+        preview = self.client.get(reverse('booking:send', args=[draft.pk]))
+        self.assertContains(preview, '<li>Live <i>music</i></li>')
+        self.assertContains(preview, 'Plain-text version')
+        message = self.approved(draft)
+        with patch('booking.services.mail_delivery.http_json', side_effect=self.http) as http:
+            process_batch()
+        message.refresh_from_db()
+        self.assertEqual(message.status, 'sent', message.error_code)
+        raw = http.call_args.kwargs['body']['raw']
+        self.assertEqual(raw, message.raw)
+        self.assertTrue(matches_raw(message, {'labelIds': ['SENT'], 'raw': raw}))
+        parsed = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(raw))
+        self.assertEqual(parsed.get_content_type(), 'multipart/alternative')
+        plain = parsed.get_body(('plain',)).get_content()
+        self.assertIn('Press kit (https://band.example/epk?a=1&b=2)', plain)
+        self.assertIn('• Live music', plain)
+        html = parsed.get_body(('html',))
+        self.assertEqual(html.get_content().rstrip(), draft.body)
+        html.set_content('<b>Changed</b>', subtype='html')
+        altered = base64.urlsafe_b64encode(parsed.as_bytes()).decode()
+        self.assertFalse(matches_raw(message, {'labelIds': ['SENT'], 'raw': altered}))
+        self.assertContains(self.client.get(reverse('booking:message', args=[message.pk])), '<li>Live <i>music</i></li>')
+
+    def test_html_sanitization_and_literal_legacy_text(self):
+        url = reverse('booking:template_new')
+        data = {'name': 'Pitch', 'category': 'venue', 'subject': 'Hello', 'is_html': 'True'}
+        for body in ('<p><br></p>', '<script>alert(1)</script>', '<b>{{unknown}}</b>'):
+            self.assertEqual(self.client.post(url, dict(data, body=body)).status_code, 200)
+        self.assertFalse(BookingEmailTemplate.objects.exists())
+        body = ('<p style="color:red" onclick="alert(1)">Hello</p><script>alert(1)</script>'
+            '<a href="java&#x73;cript:alert(1)">Click</a><a href="data:text/html,bad">Bad</a>'
+            '<img src="https://tracker.example"><a href="mailto:band@example.com">Email</a>')
+        self.assertEqual(self.client.post(url, dict(data, body=body)).status_code, 302)
+        self.assertEqual(BookingTemplateVersion.objects.get().body,
+            '<p>Hello</p><a>Click</a><a>Bad</a><a href="mailto:band@example.com">Email</a>')
+        draft = self.draft()
+        draft.body = 'Literal <b>text</b>'
+        draft.save()
+        preview = self.client.get(reverse('booking:send', args=[draft.pk]))
+        self.assertContains(preview, 'Literal &lt;b&gt;text&lt;/b&gt;')
+        message = self.approved(draft)
+        self.assertNotIn('body_html', message.snapshot)
+        self.assertTrue(matches_raw(message, {'labelIds': ['SENT'], 'raw': message.raw}))
+
+    def test_ai_selection_preserves_reviewed_markup(self):
+        draft = self.draft()
+        draft.is_html = True
+        draft.body = '<p>Hello <b>Booker</b></p>\n<p>Optional</p><ol><li>Music</li><li>Videos</li></ol>'
+        draft.save()
+        run = new_preview(self.a, self.manager, 'ai_draft', {'draft_id': draft.pk})
+        confirm_preview(self.a, self.manager, run.pk)
+        response = {'status': 'completed', 'usage': {'input_tokens': 100, 'output_tokens': 20},
+            'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': '{"paragraph_ids":["2","0"]}'}]}]}
+        with patch('booking.services.draft_ai.http_json', side_effect=[{'input_tokens': 100}, response]) as http:
+            process_batch()
+        self.assertNotIn('<b>', http.call_args.kwargs['body']['input'])
+        draft.refresh_from_db()
+        self.assertEqual(draft.ai_suggestion['body'], '<ol><li>Music</li><li>Videos</li></ol><p>Hello <b>Booker</b></p>')
 
     def test_preview_is_local_and_requires_explicit_csrf_manager_send(self):
         draft = self.draft()

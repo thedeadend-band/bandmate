@@ -106,7 +106,7 @@ LOCATION_TYPES = {'series': 'concert_series', 'concert_series': 'concert_series'
 CORE_COLUMNS = {
     'id', 'peer_id', 'band', 'artist_url', 'lead_id', 'name', 'kind', 'city', 'state', 'address',
     'latitude', 'longitude', 'official_url', 'official_website', 'source_url', 'organizer', 'contact_name_or_role',
-    'contact_email', 'contact_phone', 'email', 'phone', 'role', 'contact_url', 'contact_kind', 'contact_source_url',
+    'contact_email', 'contact_phone', 'email', 'phone', 'role', 'contact_url', 'social_media_url', 'contact_kind', 'contact_source_url',
     'note', 'research_note', 'season', 'status', 'priority', 'apply_url', 'opens_on', 'deadline_on',
     'event_start', 'event_end', 'performance_date', 'deadline_source', 'deadline_excerpt',
 }
@@ -239,7 +239,7 @@ def review_proposal(row):
     contact_site = valid_url(get('contact_url')) or valid_url(get('booking_form')) or valid_url(get('contact_form'))
     contact = get('organizer') or get('contact_name_or_role')
     preference = get('contact_preference')
-    public_channel = phone or email or contact_site or get('facebook') or get('instagram')
+    public_channel = phone or email or contact_site or get('facebook') or get('instagram') or valid_url(get('social_media_url'))
     if not contact and public_channel:
         contact = f"{name} ({get('city')})" if get('city') else name
     unverified = get('contact_kind').lower() == 'not_found'

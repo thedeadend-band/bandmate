@@ -129,8 +129,14 @@ def matches_raw(message, data):
             found = [email.lower() for _, email in getaddresses(parsed.get_all(header, []))]
             if sorted(found) != sorted(addresses):
                 return False
-        body = parsed.get_body(preferencelist=('plain',))
-        return body is not None and body.get_content().replace('\r\n', '\n').rstrip('\n') == expected['body'].replace('\r\n', '\n').rstrip('\n')
+        for subtype, key in (('plain', 'body'), ('html', 'body_html')):
+            part = parsed.get_body(preferencelist=(subtype,))
+            if (part is not None) != (key in expected):
+                return False
+            if part is not None and (part.get_content().replace('\r\n', '\n').rstrip('\n')
+                                     != expected[key].replace('\r\n', '\n').rstrip('\n')):
+                return False
+        return True
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 

@@ -1,0 +1,7 @@
+{% load outreach_tags %}
+{% if rich %}
+  <div class="email-copy email-preview">{{ body|email_html }}</div>
+  {% if fallback %}<details><summary>Plain-text version</summary><pre class="feature-prewrap">{{ fallback }}</pre></details>{% endif %}
+{% else %}
+  <pre class="feature-prewrap">{{ body }}</pre>
+{% endif %}
