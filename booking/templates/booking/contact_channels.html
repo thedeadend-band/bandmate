@@ -1,0 +1,27 @@
+{% if record.contact_channels %}
+  <span class="contact-channels">
+    {% for channel in record.contact_channels %}
+      {% with name=record.booking_contact.name %}
+        {% if record.contact_on_hold %}
+          <span class="contact-channel" role="img" title="{{ channel.label }} · Outreach on hold" aria-label="{{ channel.label }} for {{ name }}, outreach on hold">
+        {% else %}
+          <a class="contact-channel" href="{{ channel.url }}"{% if channel.kind != 'email' %} target="_blank" rel="noopener noreferrer"{% endif %}
+             title="{{ channel.label }}{% if channel.preferred %} · Preferred{% endif %} · {{ channel.url|cut:'mailto:' }}"
+             aria-label="{{ channel.label }} for {{ name }}{% if channel.preferred %} (preferred){% endif %}">
+        {% endif %}
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          {% if channel.kind == 'email' %}
+            <rect x="2" y="4.5" width="20" height="15" rx="2.5"/><path d="m3 6 9 7 9-7"/>
+          {% elif channel.kind == 'form' %}
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 12h8M8 16h6"/>
+          {% else %}
+            <path stroke-width="2.8" d="M12 10.3C10 7.2 8.5 5.4 6.6 5.4c-3 0-5.1 5.6-5.1 9.4 0 2.5 1.2 3.8 3 3.8 2.2 0 3.5-2.4 5.9-6.6 2.6-4.4 4.5-6.6 6.8-6.6 3.1 0 5.3 5.7 5.3 9.4 0 2.4-1.1 3.8-3 3.8-2.6 0-3.9-2.8-7.5-8.3Z"/>
+          {% endif %}
+        </svg>
+        {% if record.contact_on_hold %}</span>{% else %}</a>{% endif %}
+      {% endwith %}
+    {% endfor %}
+  </span>
+{% else %}
+  <span title="No digital contact available" aria-label="No digital contact available">—</span>
+{% endif %}

@@ -51,7 +51,7 @@ def process_batch(*, openai_only=False, review_ai=False):
                 attempts=F('attempts') + 1, lease_until=now + timedelta(minutes=5)):
             continue
         job = BookingJob.objects.select_related('actor', 'group').get(pk=pk)
-        if job.kind in ('gmail_send', 'gmail_reconcile', 'gmail_replies'):
+        if job.kind in ('gmail_draft', 'gmail_send', 'gmail_reconcile', 'gmail_replies'):
             from .mail_delivery import process_mail_job
             process_mail_job(job)
             continue

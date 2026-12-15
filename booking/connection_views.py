@@ -231,7 +231,7 @@ def connection_context(group, key_form=None, policy_form=None, error=None, gmail
                        pricing_form=None, provider_forms=None):
     config = BookingSettings.objects.get(group=group)
     credential = BookingOpenAICredential.objects.filter(group=group).first()
-    from .services.connections import gmail_configured
+    from .services.connections import gmail_configured, can_send_gmail, GMAIL_COMPOSE_SCOPE
     gmail = BookingGmailConnection.objects.filter(group=group).first()
     providers = {row.provider: row for row in BookingProviderCredential.objects.filter(group=group)}
     provider_forms = provider_forms or {}
@@ -264,8 +264,8 @@ def connection_context(group, key_form=None, policy_form=None, error=None, gmail
         'gmail_verified': bool(gmail_configured(gmail) and gmail.is_connected and gmail.refresh_ciphertext
             and gmail.tested_at and not gmail.last_error_code),
         'gmail_form': gmail_form if gmail_form is not None else GmailOAuthClientForm(connection=gmail),
-        'gmail_send_enabled': bool(gmail and gmail.is_connected
-            and 'https://www.googleapis.com/auth/gmail.send' in gmail.granted_scopes),
+        'gmail_send_enabled': can_send_gmail(gmail),
+        'gmail_compose_enabled': bool(gmail and gmail.is_connected and GMAIL_COMPOSE_SCOPE in gmail.granted_scopes),
         'jobs': BookingJob.objects.filter(group=group, kind__in=[
             BookingJob.Kind.OPENAI_TEST, BookingJob.Kind.GMAIL_TEST]).order_by('-created_at')[:10],
         'active_openai_check': openai_active_checks(group).first(),

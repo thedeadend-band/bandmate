@@ -5,6 +5,35 @@ Migration `0005_reviewed_outreach` adds templates/versions, editable drafts,
 immutable send approvals, scoped conversation checks/replies and publication links.
 Development validation uses mocked providers and disposable databases only.
 
+## Email campaigns
+
+After migration `0029_email_campaigns`, open **Booking → Outreach → Start email
+campaign**. A site admin must first authorize the band mailbox under **Settings →
+Gmail**. Choose **Authorize Gmail drafts and reviewed sending** for both delivery
+options. Existing send-only grants continue to support reviewed sends.
+
+1. Select one location or several. Only active locations with a valid linked
+   booking email are available. Holds, opt-outs and the band's outreach radius
+   apply. Select one location per address. Filters use location type, straight-line
+   miles from home and the most recent sent or received email in your local time.
+   **Never contacted** includes addresses with no recorded activity. A miles
+   filter excludes unmapped locations.
+2. Choose a saved template for each selected location type or write a shared
+   message with placeholders. The location supplies both `{{venue_name}}` and
+   `{{event_name}}`. The booking contact supplies `{{contact_name}}` and
+   `{{organizer_name}}`. Each location gets a separate email.
+3. Choose **Create Gmail drafts** or **Review and send**. Review the personalized
+   messages, edit individual emails if needed, then explicitly confirm. Before
+   that confirmation the emails remain in BandMate. Return to the campaign
+   from Outreach to review a subset or check progress.
+4. The regular Booking worker creates each approved draft in the connected
+   mailbox using [Gmail drafts.create](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/create)
+   or queues each approved send for delivery. Drafts never count toward the send
+   limit or update contact dates. Finish editing or sending exported drafts in
+   Gmail. BandMate keeps the original copy and the draft ID. Contact sync can
+   pick up subsequent Gmail sends. If creation is unconfirmed, check Gmail
+   Drafts before trying again. BandMate does not replay the request.
+
 ## Templates and drafts
 
 Set the band's public website under **Settings → Band website**. In **Booking →
@@ -62,14 +91,14 @@ reviewed text in the displayed draft scope is disclosed.
 
 ## Gmail authorization and send approval
 
-Start with the existing separate `gmail.readonly` connection. A manager can then
+Start with the existing separate `gmail.readonly` connection. A site admin can then
 choose **Authorize reviewed sending**, which adds `gmail.send` through a separate
 OAuth state bound to the same verified mailbox, actor, session and credential
 generation. A different mailbox or missing send scope fails closed. A read-only
 reconnect does not silently retain send capability even if Google returns a broader
 previous grant. OAuth/Google verification remains an operator release prerequisite.
 
-The manager opens **Review recipients and send**, sees the actual sender, every
+For a single draft, a band member opens **Review recipients and send**, sees the actual sender, every
 recipient, subject, entire body, lack of attachments, suppression result and
 previous approvals, then deliberately checks consent and clicks **Send approved
 message**. The POST creates one approval per draft and one idempotent worker job.
@@ -82,7 +111,7 @@ cancelled while still approved, before the worker marks transmission started.
 zero also blocks queued sends at preflight. Every recipient, including Cc/Bcc, may
 have only one new approval in a rolling 24 hours. Failed/cancelled approvals still
 count, avoiding easy retry loops. The limit is an application bound, not a promise
-about Google quotas. No bulk-send UI or automatic follow-up exists.
+about Google quotas. Campaigns use these same limits. Follow-ups require separate review.
 
 The dedicated Booking worker rechecks actor/membership/feature, exact mailbox and
 credential generation, read/send scopes, lease, approval expiry, content and all

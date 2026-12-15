@@ -1,7 +1,7 @@
 """Display values and sortable columns for the Booking directories."""
 from urllib.parse import urlsplit
 
-from booking.models import BookingEvidence
+from booking.models import BookingContact, BookingEvidence
 from .ai_research import valid_url
 
 
@@ -31,17 +31,38 @@ def imported_channels(group, rows):
     return fields
 
 
-def has_digital_contact(contact, imported):
-    if not contact:
-        return False
-    if contact.email.strip() or any(valid_url(value) for value in (
-            contact.contact_form, contact.booking_form, contact.facebook, contact.instagram,
-            imported.get('contact_url'), imported.get('social_media_url'))):
-        return True
-    # A generic website alone is not a way to reach the booker.
+def digital_channels(contact, imported):
+    """One destination per icon, with the preferred available channel first."""
+    preference = contact.contact_preference
+    choices = BookingContact.Preference
+    forms = {
+        choices.ARTIST_FORM: valid_url(contact.booking_form),
+        choices.GENERAL_FORM: valid_url(contact.contact_form),
+        choices.CONTACT_PAGE: valid_url(imported.get('contact_url')),
+    }
+    social = (valid_url(imported.get('social_media_url')) or valid_url(contact.facebook)
+              or valid_url(contact.instagram))
+    # A website alone is not a contact channel. Imports can also store a
+    # form or social profile here, identified by the saved preference.
     site = web_link(contact.website)
-    return bool(site and (contact.contact_preference in ('artist_form', 'general_form', 'contact_page', 'official_social')
-                          or site['label'] in ('Facebook', 'Instagram')))
+    if site and site['url'] not in forms.values():
+        if site['label'] in ('Facebook', 'Instagram') or preference == choices.OFFICIAL_SOCIAL:
+            social = social or site['url']
+        elif preference in forms and not forms[preference]:
+            forms[preference] = site['url']
+
+    channels = []
+    if contact.email.strip():
+        channels.append({'kind': 'email', 'label': 'Email', 'url': 'mailto:' + contact.email.strip(),
+                         'preferred': preference in (choices.ARTIST_EMAIL, choices.PUBLIC_EMAIL)})
+    form = preference if forms.get(preference) else next((key for key, url in forms.items() if url), None)
+    if form:
+        channels.append({'kind': 'form', 'label': choices(form).label, 'url': forms[form],
+                         'preferred': preference in forms})
+    if social:
+        channels.append({'kind': 'social', 'label': 'Social media', 'url': social,
+                         'preferred': preference == choices.OFFICIAL_SOCIAL})
+    return sorted(channels, key=lambda channel: not channel['preferred'])
 
 
 def contact_links(group, rows):
@@ -76,7 +97,7 @@ LOCATION_COLUMNS = {
     'city': ('City / state', lambda row: row.city_state),
     'capacity': ('Capacity', lambda row: row.capacity),
     'contact': ('Contact', lambda row: row.booking_contact.name if row.booking_contact else None),
-    'contact_info': ('Contact Info', lambda row: row.has_contact_info),
+    'contact_info': ('Contact Info', lambda row: len(row.contact_channels)),
 }
 CONTACT_COLUMNS = {
     'name': ('Name', lambda row: row.name),

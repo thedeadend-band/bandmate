@@ -20,11 +20,11 @@ from bandmate.credential_vault import seal
 from calendar_integrations.models import BandmateLocalCalendar, LocalEvent, GroupCalendarRole, CalendarWriteOperation, CalendarGoogleAccount, ConnectedCalendar
 from calendar_integrations.services.google import ProviderError
 from player.models import Group, GroupMembership
-from .models import (BookingSettings, BookingMembershipRole, BookingGmailConnection, BookingOpenAICredential,
+from .models import (BookingCampaign, BookingContactActivity, BookingSettings, BookingMembershipRole, BookingGmailConnection, BookingOpenAICredential,
     BookingContact, BookingContactLocation, BookingLocation, BookingOpportunity, BookingDraft, BookingTemplateVersion, BookingEmailTemplate,
     BookingOutreachMessage, BookingJob, BookingSuppression, BookingReply, BookingConversationReference,
     BookingAIUsage, BookingBudgetReservation, BookingCalendarPublication, BookingResearchRun)
-from .services.connections import GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
+from .services.connections import GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE, GMAIL_COMPOSE_SCOPE
 from .services.outreach import compose, save_template, snapshot, fingerprint, approve_send, queue_read
 from .services.jobs import process_batch
 from .services.mail_delivery import matches_raw
@@ -107,6 +107,217 @@ class OutreachTests(TestCase):
         message.refresh_from_db()
         self.assertEqual(message.status, 'sent', message.error_code)
         return message
+
+    def campaign_data(self, *locations, action='send'):
+        return {'operation_key': uuid.uuid4(), 'name': 'Tour 2027', 'locations': [row.pk for row in locations],
+            'year': 2027, 'subject': '{{band_name}} at {{venue_name}}',
+            'body': '<p>Hello <strong>{{contact_name}}</strong></p>', 'is_html': 'True', 'action': action}
+
+    def campaign_location(self, name='City Days', email='festival@example.com', **fields):
+        location = BookingLocation.objects.create(group=self.a, name=name, location_type='festival', **fields)
+        contact = BookingContact.objects.create(group=self.a, name='Jules', email=email)
+        BookingContactLocation.objects.create(group=self.a, location=location, contact=contact)
+        return location
+
+    def campaign_preview(self, data):
+        response = self.client.post(reverse('booking:campaign_new'), data)
+        self.assertEqual(response.status_code, 302, str(response.context['form'].errors) if response.status_code == 200 else '')
+        page = self.client.get(response.url)
+        self.assertTemplateUsed(page, 'booking/campaign_review.html')
+        return response.url.split('?')[0], {'action': 'approve', 'token': page.context['token'],
+            'confirm': data['action'] + '_exact_campaign'}
+
+    def test_campaign_filters_scope_and_eligibility(self):
+        from datetime import datetime, timezone as tz
+        from .services.contact_activity import record_outreach
+        self.login(self.viewer)
+        BookingSettings.objects.filter(group=self.a).update(home_latitude=47, home_longitude=-122)
+        loc = self.campaign_location(latitude=47, longitude=-122)
+        record_outreach(self.a, {'to': 'festival@example.com', 'cc': [], 'bcc': []}, datetime(2027, 1, 2, 3, tzinfo=tz.utc))
+        self.campaign_location('Missing', '')
+        self.campaign_location('Bad', 'broken')
+        self.campaign_location('Suppressed', 'stop@example.com')
+        self.campaign_location('Hold', 'hold@example.com')
+        BookingContact.objects.filter(email='hold@example.com').update(contact_preference='hold_no_pitch')
+        BookingSuppression.objects.create(group=self.a, kind='email', value='stop@example.com', reason='No mail')
+        url = reverse('booking:campaign_new')
+        self.assertContains(self.client.get(reverse('booking:drafts')), 'Start email campaign')
+        def names(**filters):
+            return [r.name for r in self.client.get(url, filters).context['locations']]
+        self.assertEqual(names(), ['City Days', 'Summer Stage'])
+        self.assertEqual(names(type='festival', miles=1, contacted='before', date='2027-01-02',
+            zone='America/Los_Angeles'), ['City Days'])
+        self.assertEqual(names(contacted='since', date='2027-01-02', zone='America/Los_Angeles'), [])
+        self.assertEqual(names(contacted='never'), ['Summer Stage'])
+        for row, filters in [(loc, {'type':'venue'}), (BookingLocation.objects.get(group=self.b), {})]:
+            self.client.post(url, {**self.campaign_data(row), **filters})
+        BookingSettings.objects.filter(group=self.a).update(outreach_radius_miles=10)
+        self.assertEqual(names(), ['City Days'])
+        self.assertFalse(BookingCampaign.objects.exists())
+
+    def test_campaign_send_mixed_templates_review_and_activity(self):
+        self.login(self.editor)
+        venue = BookingLocation.objects.get(group=self.a)
+        festival = self.campaign_location()
+        save_template(self.a, self.editor, {'name':'Pitch', 'category':'venue', 'subject':'Tour {{year}}',
+            'body':'See you at {{venue_name}}'})
+        data = self.campaign_data(venue, festival)
+        data['template_venue'] = BookingEmailTemplate.objects.get().pk
+        url, approval = self.campaign_preview(data)
+        self.assertEqual(BookingDraft.objects.filter(opportunity=None).count(), 2)
+        self.assertEqual(BookingDraft.objects.get(location=venue).body, 'See you at Summer Stage')
+        self.assertEqual(BookingDraft.objects.get(location=festival).subject, 'Band A at City Days')
+        self.assertEqual(self.client.post(reverse('booking:campaign_new'), data).status_code, 302)
+        self.assertEqual(BookingCampaign.objects.count(), 1)
+        self.assertFalse(BookingJob.objects.exists())
+        self.assertContains(self.client.get(url), 'Awaiting review')
+        self.assertContains(self.client.post(url, {**approval, 'confirm':''}), 'Review and confirm')
+        self.assertFalse(BookingJob.objects.exists())
+        self.assertEqual(self.client.post(url, approval).status_code, 302)
+        self.client.post(url, approval)
+        self.assertEqual(BookingJob.objects.filter(kind='gmail_send').count(), 2)
+        with patch('booking.services.mail_delivery.http_json', side_effect=self.http):
+            process_batch()
+        self.assertEqual(BookingContactActivity.objects.filter(outreach_at__isnull=False).count(), 2,
+            list(BookingJob.objects.values_list('status', 'error_code')))
+        self.assertContains(self.client.get(url), 'Sent')
+        self.assertContains(self.client.get(reverse('booking:message', args=[BookingOutreachMessage.objects.get(draft__location=venue).pk])), 'Tour 2027')
+        self.login(group=self.b)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_campaign_duplicates_changes_and_atomic_limit(self):
+        venue = BookingLocation.objects.get(group=self.a)
+        second = BookingLocation.objects.create(group=self.a, name='City Days')
+        BookingContactLocation.objects.create(group=self.a, location=second, contact=BookingContact.objects.get(group=self.a))
+        response = self.client.post(reverse('booking:campaign_new'), self.campaign_data(venue, second))
+        self.assertContains(response, 'one location per address')
+        other = BookingContact.objects.create(group=self.a, name='Jules', email='festival@example.com')
+        BookingContactLocation.objects.filter(location=second).update(contact=other)
+        url, approval = self.campaign_preview(self.campaign_data(venue, second))
+        draft = BookingDraft.objects.get(location=venue)
+        edit = reverse('booking:draft', args=[draft.pk])
+        self.assertEqual(self.client.post(edit, {'revision':draft.revision, 'subject':'Updated',
+            'body':'Hi', 'to':'unrelated@example.com'}).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(draft.to, draft.contact.email)
+        self.assertContains(self.client.post(url, approval), 'campaign changed')
+        self.assertFalse(BookingJob.objects.exists())
+        self.approved()
+        page = self.client.post(url, {'action':'review', 'drafts':list(BookingDraft.objects.filter(
+            campaign__isnull=False).values_list('pk', flat=True))})
+        self.assertContains(self.client.post(url, {**approval, 'token':page.context['token']}), 'last 24 hours')
+        self.assertEqual(BookingJob.objects.count(), 1)
+        self.assertFalse(BookingOutreachMessage.objects.filter(draft__campaign__isnull=False).exists())
+
+    def test_campaign_drafts_explicit_consent_and_gmail_only(self):
+        loc = BookingLocation.objects.get(group=self.a)
+        data = self.campaign_data(loc, action='draft')
+        self.assertContains(self.client.post(reverse('booking:campaign_new'), data), 'authorize Gmail drafts')
+        self.assertFalse(BookingCampaign.objects.exists())
+        response = self.client.post(reverse('booking:gmail_connect'), {'consent': 'enable_campaign_drafts'})
+        params = parse_qs(urlparse(response.url).query)
+        self.assertIn(GMAIL_COMPOSE_SCOPE, params['scope'][0])
+        with patch('booking.gmail_views.exchange_gmail_code', return_value={'access_token':'x', 'refresh_token':'new',
+                'scope':params['scope'][0]}), patch('booking.gmail_views.gmail_profile', return_value={'emailAddress':f'band{self.a.pk}@example.com'}):
+            self.assertEqual(self.client.get(reverse('booking:gmail_callback'), {'state':params['state'][0], 'code':'x'}).status_code, 302)
+        url, approval = self.campaign_preview(data)
+        draft = BookingDraft.objects.get()
+        self.assertEqual(self.client.get(reverse('booking:send', args=[draft.pk])).status_code, 404)
+        self.client.post(url, {**approval, 'confirm':'send_exact_campaign'})
+        self.assertFalse(BookingJob.objects.exists())
+        self.assertEqual(self.client.post(url, approval).status_code, 302)
+        self.assertEqual(BookingJob.objects.get().kind, 'gmail_draft')
+        def gmail(endpoint, **kwargs):
+            return {'id':'gmail-draft-id'} if endpoint.endswith('/drafts') else self.http(endpoint, **kwargs)
+        with patch('booking.services.mail_delivery.http_json', side_effect=gmail) as http:
+            process_batch()
+        self.assertEqual(BookingJob.objects.get().status, 'succeeded', BookingJob.objects.get().error_code)
+        self.assertTrue(http.call_args.args[0].endswith('/users/me/drafts'))
+        raw = http.call_args.kwargs['body']['message']['raw']
+        email = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(raw))
+        self.assertEqual(email['To'], draft.to)
+        self.assertIn('<strong>Booker</strong>', email.get_body('html').get_content())
+        self.assertEqual(draft.gmail_export.gmail_id, 'gmail-draft-id')
+        self.assertContains(self.client.get(url), 'Created in Gmail')
+        self.assertFalse(BookingOutreachMessage.objects.exists())
+        self.assertFalse(BookingContactActivity.objects.exists())
+
+    def test_campaign_drafts_lost_response_is_never_replayed(self):
+        BookingGmailConnection.objects.filter(group=self.a).update(granted_scopes=[GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE])
+        url, approval = self.campaign_preview(self.campaign_data(BookingLocation.objects.get(group=self.a), action='draft'))
+        self.client.post(url, approval)
+        def lost(endpoint, **kwargs):
+            if endpoint.endswith('/drafts'):
+                raise ProviderError('transport')
+            return self.http(endpoint, **kwargs)
+        with patch('booking.services.mail_delivery.http_json', side_effect=lost) as http:
+            process_batch()
+            BookingJob.objects.update(status='processing', lease_until=timezone.now()-timedelta(minutes=1))
+            process_batch()
+        self.assertEqual(sum(c.args[0].endswith('/drafts') for c in http.call_args_list), 1)
+        self.assertContains(self.client.get(url), 'Unconfirmed')
+
+    def test_campaign_draft_permission_downgrade_blocks_export(self):
+        account = BookingGmailConnection.objects.get(group=self.a)
+        account.granted_scopes = [GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE]
+        account.save()
+        self.assertContains(self.client.get(reverse('admin_home')), 'Gmail drafts and reviewed sending authorized')
+        url, approval = self.campaign_preview(self.campaign_data(self.campaign_location(), action='draft'))
+        self.assertEqual(self.client.post(url, approval).status_code, 302)
+        account.granted_scopes = [GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE]
+        account.save()
+        with patch('booking.services.mail_delivery.http_json') as http:
+            process_batch()
+        http.assert_not_called()
+        self.assertEqual(BookingJob.objects.get().error_code, 'gmail_authorization_changed')
+        self.assertEqual(BookingDraft.objects.get().status, 'gmail_failed')
+
+    @override_settings(BOOKING_SEND_DAILY_LIMIT=1)
+    def test_campaign_subset_and_compose_grant_send(self):
+        BookingGmailConnection.objects.filter(group=self.a).update(granted_scopes=[GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE])
+        loc = BookingLocation.objects.get(group=self.a)
+        data = self.campaign_data(loc, self.campaign_location())
+        response = self.client.post(reverse('booking:campaign_new'), data)
+        url = response.url.split('?')[0]
+        self.assertContains(self.client.get(response.url), 'daily send limit is 1')
+        chosen = BookingDraft.objects.get(location=loc)
+        preview = self.client.post(url, {'action': 'review', 'drafts': [chosen.pk]})
+        self.assertEqual(len(preview.context['items']), 1)
+        self.assertEqual(self.client.post(url, {'action': 'approve', 'confirm': 'send_exact_campaign',
+            'token': preview.context['token']}).status_code, 302)
+        with patch('booking.services.mail_delivery.http_json', side_effect=self.http):
+            process_batch()
+        self.assertEqual(BookingOutreachMessage.objects.get().status, 'sent')
+        self.assertEqual(BookingDraft.objects.filter(status='draft').count(), 1)
+
+    def test_campaign_template_only_and_changed_credentials(self):
+        loc = BookingLocation.objects.get(group=self.a)
+        template = save_template(self.a, self.manager, {'name': 'Venues', 'category': 'venue',
+            'subject': 'Summer', 'body': 'Hello {{contact_name}}'})
+        data = self.campaign_data(loc)
+        del data['subject'], data['body']
+        data['template_venue'] = template.pk
+        url, approval = self.campaign_preview(data)
+        self.assertEqual(BookingDraft.objects.get().body, 'Hello Booker')
+        account = BookingGmailConnection.objects.get(group=self.a)
+        account.generation += 1
+        account.save()
+        self.assertContains(self.client.post(url, approval), 'campaign changed')
+        self.assertFalse(BookingJob.objects.exists())
+
+    def test_campaign_connection_and_worker_rechecks(self):
+        loc = BookingLocation.objects.get(group=self.a)
+        url, approval = self.campaign_preview(self.campaign_data(loc))
+        self.client.post(url, approval)
+        BookingContact.objects.filter(group=self.a).update(email='changed@example.com')
+        with patch('booking.services.mail_delivery.http_json') as http:
+            process_batch()
+        http.assert_not_called()
+        self.assertEqual(BookingJob.objects.get().status, 'failed')
+        for connected in (True, False):
+            BookingGmailConnection.objects.filter(group=self.a).update(is_connected=connected, granted_scopes=[GMAIL_READ_SCOPE])
+            self.assertNotContains(self.client.get(reverse('booking:drafts')), 'Start email campaign')
+            self.assertEqual(self.client.get(reverse('booking:campaign_new')).status_code, 302)
 
     def test_template_versions_missing_placeholders_and_tenant_links(self):
         data = {'name': 'Venue pitch', 'category': 'venue', 'subject': '{{band_name}} at {{venue_name}}',

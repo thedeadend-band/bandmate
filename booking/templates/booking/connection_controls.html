@@ -84,7 +84,7 @@
   {% if gmail.is_connected %}<p>Changing the OAuth settings disconnects the current mailbox. Reconnect it after saving.</p>{% endif %}
   <button class="btn btn-add" type="submit">Save Gmail OAuth settings</button>
 </form>
-{% if gmail_configured and gmail.is_connected %}<p>Connected mailbox: <strong>{{ gmail.mailbox }}</strong>. {% if gmail_send_enabled %}Reviewed sending authorized.{% else %}Read-only authorization.{% endif %}</p>
+{% if gmail_configured and gmail.is_connected %}<p>Connected mailbox: <strong>{{ gmail.mailbox }}</strong>. {% if gmail_compose_enabled %}Gmail drafts and reviewed sending authorized.{% elif gmail_send_enabled %}Reviewed sending authorized.{% else %}Read-only authorization.{% endif %}</p>
 <form method="post" action="{% url 'booking:gmail_contact_sync' %}" class="wiz-form">
   {% csrf_token %}<input type="hidden" name="generation" value="{{ gmail.generation }}">
   <h3>Booking contact activity</h3>
@@ -109,6 +109,13 @@
 {% if gmail_configured %}<form method="post" action="{% url 'booking:gmail_connect' %}" class="wiz-form">{% csrf_token %}
 <label><input type="checkbox" name="consent" value="read_profile" required> I authorize a read-only Gmail connection for {{ active_group.name }} and the profile check needed to verify its mailbox.</label>
 <button class="btn btn-add" type="submit">{% if gmail.is_connected %}Reconnect{% else %}Connect{% endif %} Gmail</button></form>
+{% if gmail.is_connected and not gmail_compose_enabled %}
+<form method="post" action="{% url 'booking:gmail_connect' %}" class="wiz-form">
+  {% csrf_token %}
+  <label><input type="checkbox" name="consent" value="enable_campaign_drafts" required> Allow BandMate to manage drafts and send reviewed email from this mailbox. Creating campaign drafts does not send them.</label>
+  <button class="btn btn-secondary">Authorize Gmail drafts and reviewed sending</button>
+</form>
+{% endif %}
 {% if gmail.is_connected and not gmail_send_enabled %}<form method="post" action="{% url 'booking:gmail_connect' %}" class="wiz-form">{% csrf_token %}<label><input type="checkbox" name="consent" value="enable_reviewed_send" required> Add Gmail send permission for this verified mailbox. Each message still requires a band member's explicit approval.</label><button class="btn btn-secondary">Authorize reviewed sending</button></form>{% endif %}
 {% endif %}
 {% if gmail.is_connected %}<form method="post" action="{% url 'booking:gmail_disconnect' %}">{% csrf_token %}

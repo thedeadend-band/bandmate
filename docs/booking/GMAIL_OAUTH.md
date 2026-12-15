@@ -4,7 +4,7 @@ Phase 2 implements separate read-only Gmail authorization and explicit connectio
 checks. Phase 3 adds targeted imports; Phase 4 adds separately authorized reviewed
 sending and scoped reply checks. See [outreach](OUTREACH.md).
 
-Under **Settings → Band connections → Gmail**, enter the client ID, client
+Under **Settings → Gmail**, enter the client ID, client
 secret and exact registered redirect URI ending in `/booking/gmail/callback/`.
 These settings belong to the active band. BandMate encrypts the client secret
 and leaves the secret field blank when the page reloads. Leave it blank to keep
@@ -13,10 +13,10 @@ clears the existing authorization. Select **Connect Gmail** after saving.
 
 Use HTTPS outside local development. For development with DEBUG on, the
 registered callback can use HTTP on localhost or the loopback address.
-See [local setup](LOCAL_TESTING.md). Only site admins in the active band can
+See [local setup](LOCAL_TESTING.md). Only site admins can
 manage the client configuration and authorize the mailbox.
 
-The grant requests only `https://www.googleapis.com/auth/gmail.readonly`. State is
+The initial grant requests only `https://www.googleapis.com/auth/gmail.readonly`. State is
 bound to user, session, Group, connection generation and a ten-minute expiry;
 PKCE verifiers are encrypted and erased after consumption. Changed band/role,
 expired/replayed consent and disconnect/reconnect races fail closed. The callback
@@ -24,6 +24,18 @@ checks the authenticated mailbox with `users/me/profile`, normalizes it to lower
 case and enforces one mailbox per band through a unique DB constraint. A collision
 never discloses the other band's identity.
 [Profile API](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile).
+
+## Campaign permissions
+
+For Gmail Drafts, add `https://www.googleapis.com/auth/gmail.compose` to the
+OAuth project's data access configuration and review Google's
+[scope requirements](https://developers.google.com/workspace/gmail/api/auth/scopes).
+In **Settings → Gmail**, choose **Authorize Gmail drafts and reviewed sending**
+and approve access to the same mailbox. This permission allows managing drafts
+and sending mail. The separate **Authorize reviewed sending** option requests
+only send access in addition to read access. Reconnecting with read-only
+consent disables both actions in BandMate. Changing authorization invalidates
+outstanding approvals, so finish queued work first.
 
 ## Booking contact activity
 

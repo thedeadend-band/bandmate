@@ -21,7 +21,7 @@ from .connection_views import manager
 from .models import GmailOAuthState, BookingGmailConnection, BookingSettings, BookingContactSync
 from .services.contact_activity import clear_contact_sync
 from .services.records import lock_band
-from .services.connections import exchange_gmail_code, gmail_profile, gmail_configured, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
+from .services.connections import exchange_gmail_code, gmail_profile, gmail_configured, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE, GMAIL_COMPOSE_SCOPE
 
 
 def digest(value):
@@ -33,8 +33,10 @@ def digest(value):
 @sensitive_variables()
 def connect(request):
     manager(request)
-    sending = request.POST.get('consent') == 'enable_reviewed_send'
-    if request.POST.get('consent') not in ('read_profile', 'enable_reviewed_send'):
+    consent = request.POST.get('consent')
+    compose = consent == 'enable_campaign_drafts'
+    sending = compose or consent == 'enable_reviewed_send'
+    if consent not in ('read_profile', 'enable_reviewed_send', 'enable_campaign_drafts'):
         return HttpResponseBadRequest('Acknowledge the Gmail read-only connection before continuing.')
     connection = BookingGmailConnection.objects.filter(group=request.active_group).first()
     if not gmail_configured(connection):
@@ -49,12 +51,13 @@ def connect(request):
     GmailOAuthState.objects.filter(expires_at__lt=timezone.now()).delete()
     GmailOAuthState.objects.create(digest=digest(nonce), group=request.active_group, user=request.user,
         session_digest=digest(request.session.session_key or ''), verifier_ciphertext=encrypted,
-        connection_generation=connection.generation, request_send=sending,
+        connection_generation=connection.generation, request_send=sending, request_compose=compose,
         expected_mailbox=connection.mailbox if sending else '', expires_at=timezone.now() + timedelta(minutes=10))
     audit(request.active_group, request.user, 'booking.gmail.consent_requested')
+    extra_scope = GMAIL_COMPOSE_SCOPE if compose else GMAIL_SEND_SCOPE
     params = {
         'client_id': connection.oauth_client_id, 'redirect_uri': connection.oauth_redirect_uri,
-        'response_type': 'code', 'scope': GMAIL_READ_SCOPE + (' ' + GMAIL_SEND_SCOPE if sending else ''), 'state': nonce, 'access_type': 'offline',
+        'response_type': 'code', 'scope': GMAIL_READ_SCOPE + (' ' + extra_scope if sending else ''), 'state': nonce, 'access_type': 'offline',
         'prompt': 'consent', 'code_challenge_method': 'S256',
         'code_challenge': base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()}
     if connection.is_connected and connection.mailbox:
@@ -90,10 +93,11 @@ def callback(request):
         scopes = tokens.get('scope', '').split()
         if GMAIL_READ_SCOPE not in scopes or not tokens.get('refresh_token'):
             raise ProviderError('offline_read_consent_required')
-        if state.request_send and GMAIL_SEND_SCOPE not in scopes:
-            raise ProviderError('send_consent_required')
-        # An old broader grant cannot silently elevate a read-only reconnect.
-        scopes = [scope for scope in scopes if scope != GMAIL_SEND_SCOPE or state.request_send]
+        extra_scope = GMAIL_COMPOSE_SCOPE if state.request_compose else GMAIL_SEND_SCOPE
+        if state.request_send and extra_scope not in scopes:
+            raise ProviderError('compose_consent_required' if state.request_compose else 'send_consent_required')
+        # An old broader grant cannot silently elevate a reconnect.
+        scopes = [GMAIL_READ_SCOPE] + ([extra_scope] if state.request_send else [])
         manager(request)
         if not BookingGmailConnection.objects.filter(group_id=state.group_id, generation=state.connection_generation).exists():
             raise ProviderError('connection_changed')

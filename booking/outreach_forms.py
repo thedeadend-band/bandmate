@@ -27,14 +27,11 @@ def clean_rich_body(form, *, template=False):
             form.add_error('body', exc)
 
 
-class TemplateForm(forms.Form):
-    name = forms.CharField(max_length=200)
-    category = forms.ChoiceField(label='Location type', choices=BookingEmailTemplate._meta.get_field('category').choices)
+class MessageForm(forms.Form):
     subject = forms.CharField(max_length=300, validators=[validate_template])
     body = forms.CharField(max_length=12000, widget=forms.Textarea(attrs={'data-rich-body': 'template'}),
                            validators=[validate_template])
     is_html = forms.BooleanField(required=False, widget=forms.HiddenInput)
-    revision = forms.IntegerField(required=False, widget=forms.HiddenInput)
 
     def clean(self):
         super().clean()
@@ -45,6 +42,13 @@ class TemplateForm(forms.Form):
         if '\n' in value or '\r' in value:
             raise forms.ValidationError('Use a single-line subject.')
         return value
+
+
+class TemplateForm(MessageForm):
+    name = forms.CharField(max_length=200)
+    category = forms.ChoiceField(label='Location type', choices=BookingEmailTemplate._meta.get_field('category').choices)
+    revision = forms.IntegerField(required=False, widget=forms.HiddenInput)
+    field_order = ['name', 'category', 'subject', 'body']
 
 
 class ComposeForm(forms.Form):
@@ -76,6 +80,12 @@ class DraftForm(forms.ModelForm):
     cc = forms.CharField(required=False, max_length=1000)
     bcc = forms.CharField(required=False, max_length=1000)
     revision = forms.IntegerField(widget=forms.HiddenInput)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.campaign_id:
+            self.fields['to'].disabled = True
+            del self.fields['cc'], self.fields['bcc']
 
     class Meta:
         model = BookingDraft

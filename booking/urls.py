@@ -32,6 +32,8 @@ urlpatterns = [
     path('templates/<int:template_id>/', outreach_views.template_edit, name='template_edit'),
     path('templates/<int:template_id>/preview/', outreach_views.template_preview, name='template_preview'),
     path('outreach/', outreach_views.templates, name='drafts'),
+    path('outreach/campaigns/new/', outreach_views.campaign_new, name='campaign_new'),
+    path('outreach/campaigns/<int:campaign_id>/', outreach_views.campaign, name='campaign'),
     path('drafts/', outreach_views.templates),
     path('opportunities/<int:opportunity_id>/draft/', outreach_views.compose, name='compose'),
     path('drafts/<int:draft_id>/', outreach_views.draft, name='draft'),

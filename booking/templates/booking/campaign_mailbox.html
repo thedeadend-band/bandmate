@@ -1,0 +1,11 @@
+<p class="campaign-note">
+  {% if account %}
+    Gmail · <strong>{{ account.mailbox }}</strong>
+    {% if can_send %} · Up to {{ daily_limit }} send approvals per 24 hours for this band.
+    {% elif not daily_limit %} · Sending is disabled on this server.
+    {% else %} · Read-only access.{% endif %}
+    {% if not can_draft %}
+      <br>{% if user.is_staff %}<a href="{% url 'admin_home' %}#gmail-settings">Authorize Gmail drafts and reviewed sending in Settings</a>{% else %}Ask a site admin to authorize Gmail drafts and reviewed sending in Settings.{% endif %}
+    {% endif %}
+  {% else %}Reconnect Gmail in Settings to continue.{% endif %}
+</p>

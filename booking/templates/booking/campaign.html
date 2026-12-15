@@ -1,0 +1,52 @@
+{% extends "player/base.html" %}
+{% load static %}
+{% block title %}{{ campaign.name }} · Outreach{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'booking/campaign.css' %}">{% endblock %}
+{% block content %}
+<a class="back-link" href="{% url 'booking:drafts' %}#campaigns">Back to Outreach</a>
+<h1 class="page-title">{{ campaign.name }}</h1>
+<div class="feature-content campaign-page">
+  {% include 'booking/campaign_mailbox.html' %}
+  {% if error %}<p class="error-message" role="alert">{{ error }}</p>{% endif %}
+  <section class="booking-panel campaign-panel">
+    <div class="campaign-heading"><h2>{{ campaign.get_delivery_display }}</h2><a href="{% url 'booking:campaign' campaign.pk %}">Refresh status</a></div>
+    {% if campaign.delivery == 'draft' %}
+      <p>After approval, each message is saved separately in Gmail’s Drafts folder. Edit or send it there. BandMate shows the original copy.</p>
+    {% else %}
+      <p>Only approved messages enter the Gmail send queue. Select any remaining emails to review them together.</p>
+    {% endif %}
+    <form method="post" action="{% url 'booking:campaign' campaign.pk %}" id="campaign-status">
+      {% csrf_token %}
+      <div class="feature-table-scroll">
+        <table class="feature-table" aria-label="Campaign emails">
+          <thead><tr>
+            {% if available %}<th><input type="checkbox" id="select-visible" aria-label="Select all unapproved emails"></th>{% endif %}
+            <th>Location</th><th>To</th><th>Subject</th><th>Status</th>
+          </tr></thead>
+          <tbody>
+          {% for draft in drafts %}
+            <tr>
+              {% if available %}<td>{% if draft.status == 'draft' %}<input type="checkbox" name="drafts" value="{{ draft.pk }}" aria-label="Select {{ draft.location.name }}">{% endif %}</td>{% endif %}
+              <td>{{ draft.location.name }}</td><td>{{ draft.to }}</td>
+              <td><a href="{% url 'booking:draft' draft.pk %}">{{ draft.subject }}</a></td>
+              <td>
+                {% if draft.outreach %}<a href="{% url 'booking:message' draft.outreach.pk %}">{{ draft.outreach.status|capfirst }}</a>
+                {% elif draft.status == 'draft' %}Awaiting review
+                {% elif draft.status == 'gmail_pending' %}Queued
+                {% elif draft.status == 'gmail_creating' %}Saving to Gmail
+                {% elif draft.status == 'gmail_saved' %}Created in Gmail
+                {% elif draft.status == 'gmail_uncertain' %}Unconfirmed · Check Gmail Drafts before retrying
+                {% elif draft.status == 'gmail_failed' %}Failed · Check Gmail authorization and contact details
+                {% else %}{{ draft.status|capfirst }}{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if available %}<div class="feature-actions"><button class="btn btn-add" name="action" value="review">Review selected emails</button></div>{% endif %}
+    </form>
+  </section>
+</div>
+{% endblock %}
+{% block extra_scripts %}<script defer src="{% static 'booking/campaign.js' %}"></script>{% endblock %}

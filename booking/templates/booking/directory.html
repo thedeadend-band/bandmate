@@ -21,6 +21,14 @@
 </div>
 <form method="get" class="feature-actions booking-filters">
   <label>Search <input name="q" value="{{ query }}" maxlength="200" class="form-input"></label>
+  {% if kind == 'locations' %}
+    <label>Type
+      <select name="type" class="form-input">
+        <option value="">All types</option>
+        {% for value, label in location_types %}<option value="{{ value }}"{% if location_type == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+  {% endif %}
   {% if kind == 'opportunities' %}
   <label>Year <input type="number" name="year" value="{{ request.GET.year }}" min="1900" max="2200" class="form-input"></label>
   <label>Stage <select name="stage" class="form-input"><option value="">All stages</option>{% for value,label in stage_choices %}<option value="{{ value }}"{% if request.GET.stage == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
@@ -39,7 +47,7 @@
 {% if headers %}
   {% for column in headers %}
     <th scope="col"{% if column.key == sort %} aria-sort="{% if direction == 'desc' %}descending{% else %}ascending{% endif %}"{% endif %}>
-      <a href="?sort={{ column.key }}&amp;dir={{ column.next_dir }}{% if query %}&amp;q={{ query|urlencode }}{% endif %}{% if miles %}&amp;miles={{ miles|urlencode }}{% endif %}#booking-records">
+      <a href="?sort={{ column.key }}&amp;dir={{ column.next_dir }}{% if filter_query %}&amp;{{ filter_query }}{% endif %}#booking-records">
         {{ column.label }}<span aria-hidden="true">{% if column.key != sort %}↕{% elif direction == 'desc' %}↓{% else %}↑{% endif %}</span>
       </a>
     </th>
@@ -72,7 +80,7 @@
   <td>{{ record.city_state|default:"—" }}</td>
   <td>{{ record.capacity|default_if_none:"—" }}</td>
   <td>{% if record.booking_contact %}<a href="{% url 'booking:contact_detail' record.booking_contact.pk %}">{{ record.booking_contact.name }}</a>{% else %}—{% endif %}</td>
-  <td class="digital-contact">{% if record.has_contact_info %}<span class="contact-check" role="img" aria-label="Digital contact available" title="Email, web form or social media available">✓</span>{% else %}<span title="No digital contact available" aria-label="No digital contact available">—</span>{% endif %}</td>
+  <td class="digital-contact">{% include 'booking/contact_channels.html' %}</td>
   <td>{% include "booking/contact_activity.html" %}</td>
 {% elif kind == 'opportunities' %}
 <td>{% if record.venue_id %}<a href="{% url 'booking:location_detail' record.venue_id %}">{{ record.venue.name }}</a>{% else %}—{% endif %}</td>

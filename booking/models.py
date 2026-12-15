@@ -124,6 +124,7 @@ class GmailOAuthState(models.Model):
     connection_generation = models.PositiveIntegerField(default=0)
     expires_at = models.DateTimeField()
     consumed = models.BooleanField(default=False)
+    request_compose = models.BooleanField(default=False)
     request_send = models.BooleanField(default=False)
     expected_mailbox = models.EmailField(blank=True)
 
@@ -144,6 +145,7 @@ class BookingJob(models.Model):
         AI_CONTACTS = 'ai_contacts', 'Contact Search'
         AI_URL = 'ai_url', 'URL Search'
         AI_LEADS = 'ai_leads', 'Lead Search'
+        GMAIL_DRAFT = 'gmail_draft', 'Create Gmail draft'
         GMAIL_SEND = 'gmail_send', 'Approved Gmail send'
         GMAIL_RECONCILE = 'gmail_reconcile', 'Check uncertain send'
         GMAIL_REPLIES = 'gmail_replies', 'Read approved conversation replies'
@@ -657,8 +659,19 @@ class BookingTemplateVersion(BandRecord):
         super().save(*args, **kwargs)
 
 
+class BookingCampaign(BandRecord):
+    delivery = models.CharField(max_length=8, choices=[('draft', 'Gmail drafts'), ('send', 'Send via Gmail')])
+    name = models.CharField(max_length=200)
+    created_by = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
+
+    def __str__(self):
+        return self.name
+
+
 class BookingDraft(BandRecord):
-    opportunity = models.ForeignKey(BookingOpportunity, on_delete=models.PROTECT)
+    opportunity = models.ForeignKey(BookingOpportunity, null=True, blank=True, on_delete=models.PROTECT)
+    campaign = models.ForeignKey(BookingCampaign, null=True, blank=True, on_delete=models.PROTECT, related_name='drafts')
+    location = models.ForeignKey(BookingLocation, null=True, blank=True, on_delete=models.PROTECT)
     contact = models.ForeignKey(BookingContact, on_delete=models.PROTECT)
     template_version = models.ForeignKey(BookingTemplateVersion, null=True, blank=True, on_delete=models.PROTECT)
     created_by = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
@@ -674,6 +687,25 @@ class BookingDraft(BandRecord):
     status = models.CharField(max_length=24, default='draft')
     reply_to = models.ForeignKey('BookingOutreachMessage', null=True, blank=True, on_delete=models.PROTECT,
         related_name='followup_drafts')
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(name='booking_draft_target', check=(
+                models.Q(opportunity__isnull=False, campaign__isnull=True, location__isnull=True)
+                | models.Q(opportunity__isnull=True, campaign__isnull=False, location__isnull=False))),
+            models.UniqueConstraint(fields=['campaign', 'location'], name='booking_campaign_location'),
+        ]
+
+
+class BookingGmailDraft(models.Model):
+    """One authorized export. Never treated as an approved send or a contact event."""
+    group = models.ForeignKey('player.Group', on_delete=models.PROTECT)
+    draft = models.OneToOneField(BookingDraft, on_delete=models.PROTECT, related_name='gmail_export')
+    job = models.OneToOneField(BookingJob, on_delete=models.PROTECT)
+    mailbox = models.EmailField()
+    content_hash = models.CharField(max_length=64)
+    gmail_id = models.CharField(max_length=200, blank=True)
+    expires_at = models.DateTimeField()
 
 
 class BookingOutreachMessage(models.Model):

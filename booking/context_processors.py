@@ -26,7 +26,7 @@ def booking_context(request):
         section = 'preferences'
     elif name in ('drafts', 'draft', 'compose', 'send', 'message'):
         section = 'outreach'
-    elif name.startswith('template'):
+    elif name.startswith(('template', 'campaign')):
         section = 'outreach'
     elif name in ('jobs', 'research_run') or (name == 'research_preview' and (kind in AI_SEARCH_JOBS or kind == 'web_discovery')):
         section = 'jobs'

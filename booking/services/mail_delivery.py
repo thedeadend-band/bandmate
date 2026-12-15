@@ -15,8 +15,8 @@ from bandmate.credential_vault import VaultUnavailable
 from calendar_integrations.services.google import http_json, ProviderError
 from player.group_permissions import audit
 from booking.models import (BookingJob, BookingOutreachMessage, BookingMailRead, BookingDraft,
-    BookingOpportunity, BookingConversationReference, BookingReply, BookingGmailConnection)
-from .connections import authorized, gmail_refresh_parameters, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
+    BookingOpportunity, BookingConversationReference, BookingReply, BookingGmailConnection, BookingGmailDraft)
+from .connections import authorized, gmail_refresh_parameters, GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE, can_send_gmail
 from .records import lock_band, digest
 from .contact_activity import record_outreach
 from .outreach import eligible, fingerprint, OutreachDistanceError
@@ -33,12 +33,13 @@ class GmailDelivery:
             raise ProviderError('job_lease_changed')
         account = BookingGmailConnection.objects.filter(group=self.job.group, generation=self.job.credential_generation,
             is_connected=True, mailbox=self.message.mailbox).first()
-        required = {GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE} if send else {GMAIL_READ_SCOPE}
-        if not account or not required.issubset(account.granted_scopes):
+        if (not account or GMAIL_READ_SCOPE not in account.granted_scopes
+                or (send and not can_send_gmail(account))
+                or (self.job.kind == 'gmail_draft' and GMAIL_COMPOSE_SCOPE not in account.granted_scopes)):
             raise ProviderError('gmail_authorization_changed')
         if self.message.group_id != self.job.group_id:
             raise ProviderError('invalid_mail_scope')
-        if self.job.kind != 'gmail_send' and not BookingMailRead.objects.filter(job=self.job, group=self.job.group,
+        if self.job.kind not in ('gmail_send', 'gmail_draft') and not BookingMailRead.objects.filter(job=self.job, group=self.job.group,
                 message=self.message, expires_at__gt=timezone.now()).exists():
             raise ProviderError('mail_read_expired')
         return account
@@ -204,13 +205,49 @@ def replies(job, message, client):
         audit(job.group, job.actor, 'booking.email.replies_checked', message.pk)
 
 
+def create_draft_once(job, export, client):
+    from .outreach import snapshot, raw_message
+    if export.gmail_id:
+        return
+    client.verify_mailbox()
+    with transaction.atomic():
+        lock_band(job.group)
+        client.check()
+        draft = BookingDraft.objects.get(group=job.group, pk=export.draft_id)
+        if draft.status != 'gmail_pending' or draft.campaign.delivery != 'draft':
+            raise ProviderError('draft_export_already_started')
+        if export.expires_at <= timezone.now():
+            raise ProviderError('draft_approval_expired')
+        eligible(draft, sending=True)
+        data = snapshot(draft, export.mailbox)
+        if fingerprint(data) != export.content_hash:
+            raise ProviderError('approved_content_changed')
+        raw = raw_message(data, '<' + job.idempotency_key.hex + '@bandmate.invalid>')
+        # Gmail has no idempotency key. A lost response must not produce a second copy.
+        draft.status = 'gmail_creating'
+        draft.save(update_fields=['status', 'updated_at'])
+    result = client.request('drafts', body={'message': {'raw': raw}})
+    remote_id = result.get('id')
+    if not isinstance(remote_id, str) or not 0 < len(remote_id) <= 200:
+        raise ProviderError('draft_confirmation_invalid')
+    with transaction.atomic():
+        lock_band(job.group)
+        BookingGmailDraft.objects.filter(pk=export.pk).update(gmail_id=remote_id)
+        BookingDraft.objects.filter(pk=draft.pk).update(status='gmail_saved')
+        audit(job.group, job.actor, 'booking.gmail.draft_created', draft.pk)
+
+
 def process_mail_job(job):
-    message = (BookingOutreachMessage.objects.get(group=job.group, job=job) if job.kind == 'gmail_send'
-        else BookingMailRead.objects.get(group=job.group, job=job).message)
+    if job.kind == 'gmail_draft':
+        message = BookingGmailDraft.objects.get(group=job.group, job=job)
+    elif job.kind == 'gmail_send':
+        message = BookingOutreachMessage.objects.get(group=job.group, job=job)
+    else:
+        message = BookingMailRead.objects.get(group=job.group, job=job).message
     client = GmailDelivery(job, message)
     code = ''
     try:
-        {'gmail_send': send_once, 'gmail_reconcile': reconcile, 'gmail_replies': replies}[job.kind](job, message, client)
+        {'gmail_draft': create_draft_once, 'gmail_send': send_once, 'gmail_reconcile': reconcile, 'gmail_replies': replies}[job.kind](job, message, client)
     except ProviderError as exc:
         code = exc.code
     except OutreachDistanceError:
@@ -223,6 +260,10 @@ def process_mail_job(job):
         lock_band(job.group)
         if not BookingJob.objects.filter(pk=job.pk, status='processing', attempts=job.attempts).exists():
             return
+        if job.kind == 'gmail_draft' and code:
+            draft = BookingDraft.objects.filter(group=job.group, pk=message.draft_id)
+            draft.filter(status='gmail_pending').update(status='gmail_failed')
+            draft.filter(status='gmail_creating').update(status='gmail_uncertain')
         if job.kind == 'gmail_send' and code:
             message.refresh_from_db()
             if message.status != 'sent':

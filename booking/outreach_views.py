@@ -1,28 +1,108 @@
 import uuid
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError
+from django.db.models import Count, Q
 from django.http import HttpResponseBadRequest, Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from player.group_permissions import audit
 from .models import (BookingEmailTemplate, BookingTemplateVersion, BookingDraft, BookingOpportunity,
-    BookingOutreachMessage, BookingReply, BookingJob, BookingSettings)
+    BookingOutreachMessage, BookingReply, BookingJob, BookingSettings, BookingCampaign)
+from .campaign_forms import AudienceFilter, CampaignForm
 from .permissions import require_booking
 from .outreach_forms import TemplateForm, ComposeForm, DraftForm, PATTERN, PLACEHOLDERS
 from .services.email_html import plain_text
 from .services.records import EDIT_ROLES, lock_band
-from .services import outreach
+from .services import campaigns, outreach
+from .services.connections import GMAIL_COMPOSE_SCOPE, can_send_gmail
+
+
+def campaign_access(group):
+    try:
+        account = outreach.connection(group, sending=False)
+    except ValidationError:
+        account = None
+    return {'account': account, 'can_draft': bool(account and GMAIL_COMPOSE_SCOPE in account.granted_scopes),
+        'can_send': can_send_gmail(account) and settings.BOOKING_SEND_DAILY_LIMIT > 0,
+        'daily_limit': settings.BOOKING_SEND_DAILY_LIMIT}
 
 
 @login_required
 @require_GET
 def templates(request):
     role = require_booking(request.user, request.active_group)
+    history = BookingCampaign.objects.filter(group=request.active_group, is_archived=False).annotate(
+        total=Count('drafts'), saved=Count('drafts', filter=Q(drafts__status='gmail_saved')),
+        sent=Count('drafts', filter=Q(drafts__status='sent'))).order_by('-created_at')
     return render(request, 'booking/templates.html', {'nav_active': 'booking', 'is_manager': role in outreach.MANAGERS,
+        'campaigns': history, **campaign_access(request.active_group),
         'epk_url': BookingSettings.objects.get(group=request.active_group).epk_url,
         'rows': BookingEmailTemplate.objects.filter(group=request.active_group).order_by('name')})
+
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+def campaign_new(request):
+    group = request.active_group
+    require_booking(request.user, group, EDIT_ROLES)
+    access = campaign_access(group)
+    if not (access['can_draft'] or access['can_send']):
+        return redirect(reverse('booking:drafts') + '#campaigns')
+    config = BookingSettings.objects.get(group=group)
+    locations = campaigns.audience(group, config)
+    applying = request.method == 'POST' and request.POST.get('action') == 'filter'
+    posting = request.method == 'POST' and not applying
+    filters = AudienceFilter(request.POST if request.method == 'POST' else request.GET)
+    form = CampaignForm(request.POST if posting else None, group=group, locations=locations)
+    if posting and filters.is_valid() and form.is_valid():
+        try:
+            if form.cleaned_data['action'] == 'send' and not access['can_send']:
+                raise ValidationError('Gmail sending is unavailable. Check your Gmail settings.')
+            campaign = campaigns.create(group, request.user, form, filters)
+            destination = reverse('booking:campaign', args=[campaign.pk])
+            return redirect(destination + '?review=all')
+        except ValidationError as exc:
+            form.add_error(None, exc)
+        except IntegrityError:
+            form.add_error(None, 'This campaign could not be created. Check the saved campaigns before retrying.')
+    if not posting and filters.is_valid():
+        locations = [row for row in locations if filters.matches(row)]
+    return render(request, 'booking/campaign_new.html', {'nav_active': 'booking', **access,
+        'form': form, 'filters': filters, 'locations': locations, 'config': config,
+        'placeholders': sorted(PLACEHOLDERS)})
+
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+def campaign(request, campaign_id):
+    group = request.active_group
+    require_booking(request.user, group, EDIT_ROLES)
+    row = get_object_or_404(BookingCampaign, pk=campaign_id, group=group, is_archived=False)
+    context = {'nav_active': 'booking', 'campaign': row, **campaign_access(group)}
+    context['available'] = context['can_draft' if row.delivery == 'draft' else 'can_send']
+    action = request.POST.get('action') if request.method == 'POST' else ''
+    try:
+        if action == 'approve':
+            if request.POST.get('confirm') != row.delivery + '_exact_campaign':
+                raise ValidationError('Review and confirm the selected messages first.')
+            campaigns.approve(row, request.user, request.POST.get('token', ''))
+            return redirect('booking:campaign', campaign_id=row.pk)
+        if action == 'review' or (request.method == 'GET' and request.GET.get('review') == 'all'):
+            selected = set(request.POST.getlist('drafts')) if action else None
+            items, proof = campaigns.review(row, request.user, selected)
+            return render(request, 'booking/campaign_review.html', {**context, 'items': items,
+                'token': signing.dumps(proof, salt=campaigns.SIGNATURE)})
+    except ValidationError as exc:
+        context['error'] = ' '.join(exc.messages)
+    except IntegrityError:
+        context['error'] = 'An approval changed. Check the current delivery status before trying again.'
+    context['drafts'] = row.drafts.filter(group=group).select_related('location', 'outreach').order_by('pk')
+    return render(request, 'booking/campaign.html', context)
 
 
 @login_required
@@ -135,6 +215,8 @@ def draft(request, draft_id):
 def send(request, draft_id):
     require_booking(request.user, request.active_group, outreach.MANAGERS)
     row = get_object_or_404(BookingDraft, group=request.active_group, pk=draft_id)
+    if row.campaign_id and row.campaign.delivery != 'send':
+        raise Http404
     existing = BookingOutreachMessage.objects.filter(group=request.active_group, draft=row).first()
     if existing:
         return redirect('booking:message', message_id=existing.pk)
@@ -153,10 +235,12 @@ def send(request, draft_id):
             return redirect('booking:message', message_id=message.pk)
     except (ValidationError, ValueError, IntegrityError) as exc:
         error = ' '.join(exc.messages) if isinstance(exc, ValidationError) else 'The approval is invalid or already used. Reload the draft.'
+    previous = BookingOutreachMessage.objects.filter(group=request.active_group)
+    previous = (previous.filter(draft__location_id=row.location_id) if row.campaign_id
+                else previous.filter(draft__opportunity_id=row.opportunity_id))
     return render(request, 'booking/send_preview.html', {'nav_active': 'booking', 'draft': row, 'data': data,
         'error': error, 'approval_hash': approval_hash, 'generation': generation, 'operation_key': uuid.uuid4(),
-        'previous': BookingOutreachMessage.objects.filter(group=request.active_group,
-            draft__opportunity=row.opportunity).order_by('-created_at')[:20]}, status=400 if error and request.method == 'POST' else 200)
+        'previous': previous.order_by('-created_at')[:20]}, status=400 if error and request.method == 'POST' else 200)
 
 
 @login_required

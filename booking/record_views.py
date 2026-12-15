@@ -16,10 +16,10 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from player.group_permissions import audit
 from .permissions import require_booking
-from .models import BookingArtistGig, BookingContact, BookingSettings, BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression
+from .models import BookingArtistGig, BookingContact, BookingLocation, BookingSettings, BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression
 from .record_forms import FORMS, FollowUpForm, SuppressionForm
 from .services.contact_activity import attach_activity
-from .services.directory import LINK_COLUMNS, contact_links, has_digital_contact, imported_channels, sort_directory
+from .services.directory import LINK_COLUMNS, contact_links, digital_channels, imported_channels, sort_directory
 from .services.geography import distance_filter, location_map_data, record_distance
 from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band
 
@@ -49,6 +49,11 @@ def visible_rows(group, kind):
 def directory(request, kind):
     role = require_booking(request.user, request.active_group)
     rows = visible_rows(request.active_group, kind)
+    location_type = request.GET.get('type', '') if kind == 'locations' else ''
+    if location_type in BookingLocation.Type.values:
+        rows = rows.filter(location_type=location_type)
+    else:
+        location_type = ''
     query = request.GET.get('q', '').strip()[:200]
     if query:
         fields = Q(name__icontains=query)
@@ -88,7 +93,9 @@ def directory(request, kind):
         imported = imported_channels(request.active_group, (row.booking_contact for row in rows if row.booking_contact))
         for row in rows:
             contact = row.booking_contact
-            row.has_contact_info = has_digital_contact(contact, imported[contact.identity] if contact else {})
+            row.contact_channels = digital_channels(contact, imported[contact.identity]) if contact else []
+            row.contact_on_hold = bool(contact and (contact.contact_preference == BookingContact.Preference.HOLD
+                or suppressions.blocked(contact, sending=True) or suppressions.blocked(row, sending=True)))
     if kind in ('locations', 'contacts', 'opportunities'):
         attach_activity(request.active_group, rows, kind)
     if kind in ('locations', 'contacts'):
@@ -114,9 +121,12 @@ def directory(request, kind):
         for row in page:
             row.directory_tags = row.tags.replace('_', ' ')
     params = {'q': query, 'miles': miles}
+    if kind == 'locations':
+        params['type'] = location_type
+        sorting.update(location_type=location_type, location_types=BookingLocation.Type.choices)
     if kind == 'opportunities':
         params.update({key: request.GET.get(key) for key in ('year', 'stage', 'local_only')})
-        sorting['filter_query'] = urlencode({key: value for key, value in params.items() if value})
+    sorting['filter_query'] = urlencode({key: value for key, value in params.items() if value})
     if 'sort' in sorting:
         params.update(sort=sorting['sort'], dir=sorting['direction'])
     return render(request, 'booking/directory.html', {'nav_active': 'booking', 'kind': kind, **sorting, 'miles': miles,

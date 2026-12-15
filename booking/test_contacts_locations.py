@@ -186,6 +186,26 @@ class ContactLocationTests(TestCase):
                 result = self.client.get(url, {'sort': key, 'dir': 'desc'})
                 self.assertEqual(list(result.context['page']), [imported, manual, empty])
 
+    def test_location_type_filters_table_and_map_and_survives_sorting_and_pagination(self):
+        BookingSettings.objects.filter(group=self.band).update(home_latitude=0, home_longitude=0)
+        BookingLocation.objects.bulk_create([BookingLocation(group=self.band, name=f'Park {i:02}',
+            location_type='concert_series', latitude=0, longitude=0) for i in range(31)])
+        BookingLocation.objects.create(group=self.band, name='Park venue', latitude=0, longitude=0)
+        BookingLocation.objects.create(group=self.band, name='Park festival', location_type='festival')
+        url = reverse('booking:locations')
+        params = {'type': 'concert_series', 'q': 'Park', 'miles': '15', 'sort': 'name', 'dir': 'desc'}
+        page = self.client.get(url, params)
+        self.assertContains(page, '<option value="concert_series" selected>Concert Series</option>')
+        self.assertEqual(page.context['page'].paginator.count, 31)
+        self.assertEqual(len(page.context['map_locations']), 31)
+        self.assertNotContains(page, 'Park venue')
+        self.assertContains(page, '?sort=name&amp;dir=asc&amp;q=Park&amp;miles=15&amp;type=concert_series#booking-records')
+        self.assertContains(page, '?page=2&amp;q=Park&amp;miles=15&amp;type=concert_series&amp;sort=name&amp;dir=desc')
+        second = self.client.get(url, {**params, 'page': 2})
+        self.assertEqual([row.name for row in second.context['page']], ['Park 00'])
+        self.assertEqual(self.client.get(url, {'type': 'festival'}).context['page'].paginator.count, 1)
+        self.assertEqual(self.client.get(url, {'type': 'invalid'}).context['page'].paginator.count, 33)
+
     def test_location_sort_precedes_pagination_and_preserves_filters(self):
         BookingSettings.objects.filter(group=self.band).update(home_latitude=0, home_longitude=0)
         BookingLocation.objects.bulk_create([BookingLocation(group=self.band, name=f'Room {i:02}', capacity=i,

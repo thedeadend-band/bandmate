@@ -1,0 +1,85 @@
+.campaign-page, .campaign-panel { min-width: 0; max-width: 100%; }
+.campaign-panel { margin: 0 0 20px; overflow-wrap: anywhere; }
+.campaign-panel .feature-actions { margin-bottom: 0; }
+.campaign-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.campaign-heading h2 { margin: 0; }
+.campaign-note, .campaign-panel small {
+  color: var(--text-secondary);
+  font-size: .88rem;
+  line-height: 1.5;
+}
+.campaign-panel small { display: block; }
+.campaign-panel #selection-count { color: var(--accent-blue); font-size: .9rem; }
+.campaign-panel input[type=checkbox] { width: 17px; height: 17px; vertical-align: middle; accent-color: var(--accent-blue); }
+.campaign-panel label, .campaign-panel summary, .campaign-panel input[type=checkbox] { cursor: pointer; }
+.campaign-panel button:disabled { opacity: .55; cursor: default; }
+.campaign-panel #duplicate-warning, .campaign-panel #no-matches { margin: 12px 0 0; }
+.campaign-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  align-items: end;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.campaign-filters label { display: block; color: var(--text-secondary); font-size: .85rem; margin-bottom: 6px; }
+.campaign-filters input, .campaign-filters select {
+  display: block;
+  font: inherit;
+  min-width: 0;
+  width: 100%;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  padding: 0 10px;
+}
+.campaign-filters .btn { justify-self: start; }
+.campaign-audience { max-height: min(52vh, 540px); border: 1px solid var(--border); border-radius: var(--radius); }
+.campaign-panel table { min-width: 640px; overflow-wrap: normal; }
+.campaign-audience th { position: sticky; top: 0; background: var(--bg-secondary); z-index: 1; }
+.campaign-audience tbody tr:has(:checked) { background: var(--bg-hover); }
+.campaign-audience td label { font-weight: 600; }
+.campaign-values { margin: 14px 0; }
+.campaign-values summary { color: var(--accent-blue); margin-bottom: 12px; }
+.campaign-panel .email-form { max-width: 100%; }
+.campaign-panel h3 { margin-bottom: 12px; }
+.campaign-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .campaign-panel { padding: 14px; }
+  .campaign-filters { gap: 10px; }
+  .campaign-panel .feature-actions .btn { width: 100%; }
+}
+@media (max-width: 680px) {
+  .campaign-audience table, .campaign-audience thead, .campaign-audience tbody {
+    display: block;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .campaign-audience thead { position: sticky; top: 0; z-index: 1; }
+  .campaign-audience th:first-child { display: flex; align-items: center; gap: 12px; }
+  .campaign-audience th:first-child::after { content: 'Select all matching locations'; }
+  .campaign-audience th:not(:first-child) { display: none; }
+  .campaign-audience thead tr { display: block; }
+  .campaign-audience tbody tr {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: 5px 12px;
+    padding: 13px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .campaign-audience tbody td { border: none; padding: 0; }
+  .campaign-audience td:first-child { grid-row: 1 / 5; }
+  .campaign-audience td:nth-child(3) { font-size: .8rem; max-width: 80px; text-align: right; }
+  .campaign-audience td:nth-child(n+4) { grid-column: 2 / -1; }
+  .campaign-audience td:nth-child(n+5) { font-size: .8rem; color: var(--text-secondary); }
+  .campaign-audience td:nth-child(5)::before { content: 'From home · '; }
+  .campaign-audience td:nth-child(6)::before { content: 'Last contacted · '; }
+}

@@ -8,6 +8,7 @@ from booking.permissions import booking_role, can_manage_connections
 from booking.models import BookingJob
 
 GMAIL_READ_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly'
+GMAIL_COMPOSE_SCOPE = 'https://www.googleapis.com/auth/gmail.compose'
 GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send'
 
 
@@ -44,6 +45,11 @@ def gmail_refresh_parameters(connection):
         'refresh_token': unseal(connection.group_id, 'gmail-refresh', connection.refresh_ciphertext),
         'grant_type': 'refresh_token',
     }
+
+
+def can_send_gmail(account):
+    return bool(account and account.is_connected and
+        {GMAIL_SEND_SCOPE, GMAIL_COMPOSE_SCOPE}.intersection(account.granted_scopes))
 
 
 def authorized(job):

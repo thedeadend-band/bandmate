@@ -18,12 +18,12 @@ from calendar_integrations.services.google import ProviderError
 from booking.permissions import require_booking
 from booking.models import (BookingMembershipRole, BookingEmailTemplate, BookingTemplateVersion, BookingDraft,
     BookingOutreachMessage, BookingJob, BookingGmailConnection, BookingMailRead, BookingOpportunity, BookingSettings,
-    BookingContact)
+    BookingContact, BookingContactLocation)
 from booking.outreach_forms import PATTERN, validate_template
 from .geography import home_distance, record_distance
 from .email_html import clean_body, plain_text
 from .records import lock_band, SuppressionIndex, EDIT_ROLES, digest
-from .connections import GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
+from .connections import GMAIL_READ_SCOPE, can_send_gmail
 
 MANAGERS = [BookingMembershipRole.Role.MANAGER]
 
@@ -41,11 +41,17 @@ def check_outreach_distance(draft, recipients):
     limit = config.outreach_radius_miles
     if limit is None:
         return
-    distance = home_distance(config, draft.opportunity.venue)
+    distance = home_distance(config, draft.location if draft.campaign_id else draft.opportunity.venue)
     if distance is None:
+        if draft.campaign_id:
+            raise OutreachDistanceError('Outreach requires home coordinates and a mapped location.')
         raise OutreachDistanceError('Outreach requires home coordinates and a mapped opportunity location.')
     if distance > float(limit):
-        raise OutreachDistanceError(f'This opportunity is {distance:.1f} miles from home, beyond the {limit} mile outreach limit.')
+        target = 'location' if draft.campaign_id else 'opportunity'
+        raise OutreachDistanceError(f'This {target} is {distance:.1f} miles from home, beyond the {limit} mile outreach limit.')
+    if draft.campaign_id:
+        # The sole recipient is already verified against this exact in-range location.
+        return
     # Each address, including copies, must have an active in-range location.
     unverified = {email.casefold() for email in recipients}
     contacts = BookingContact.objects.filter(group=draft.group, is_archived=False, email__in=unverified).prefetch_related('locations')
@@ -60,11 +66,21 @@ def check_outreach_distance(draft, recipients):
 
 def eligible(draft, *, sending=False):
     index = SuppressionIndex(draft.group)
-    if draft.opportunity.contact_id != draft.contact_id:
+    if draft.campaign_id:
+        if (draft.campaign.group_id != draft.group_id or draft.campaign.is_archived
+                or not BookingContactLocation.objects.filter(group_id=draft.group_id,
+                    location_id=draft.location_id, contact_id=draft.contact_id, is_archived=False).exists()
+                or draft.contact.contact_preference == BookingContact.Preference.HOLD
+                or draft.to.lower() != draft.contact.email.strip().lower() or draft.cc or draft.bcc):
+            raise ValidationError('The campaign recipient is unavailable or has changed. Check the location’s booking contact.')
+        target = draft.location
+    elif draft.opportunity.contact_id != draft.contact_id:
         raise ValidationError('Use the booking contact currently assigned to this opportunity’s location.')
-    for row in (draft.opportunity, draft.contact):
+    else:
+        target = draft.opportunity
+    for row in (target, draft.contact):
         if row.group_id != draft.group_id or row.is_archived or index.blocked(row, sending=True):
-            raise ValidationError('This opportunity or contact is unavailable or suppressed.')
+            raise ValidationError('This booking record or contact is unavailable or suppressed.')
     recipients = [draft.to, *draft.cc, *draft.bcc]
     if not 1 <= len(recipients) <= 9 or len(set(recipients)) != len(recipients):
         raise ValidationError('Use distinct recipients within the message limit.')
@@ -181,8 +197,7 @@ def compose(group, actor, opportunity, data, parent=None):
 
 def connection(group, *, sending=True):
     row = BookingGmailConnection.objects.filter(group=group, is_connected=True).first()
-    scopes = {GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE} if sending else {GMAIL_READ_SCOPE}
-    if not row or not row.mailbox or not scopes.issubset(row.granted_scopes):
+    if not row or not row.mailbox or GMAIL_READ_SCOPE not in row.granted_scopes or (sending and not can_send_gmail(row)):
         raise ValidationError('Connect this band’s Gmail account with the required read/send permission.')
     return row
 
@@ -197,6 +212,8 @@ def snapshot(draft, mailbox):
         'from': mailbox, 'draft_revision': draft.revision, 'opportunity_id': draft.opportunity_id,
         'contact_id': draft.contact_id, 'thread_id': parent.gmail_thread_id if parent else '',
         'in_reply_to': parent.rfc_message_id if parent else ''}
+    if draft.campaign_id:
+        data.update(campaign_id=draft.campaign_id, location_id=draft.location_id)
     if draft.is_html:
         data['body_html'] = clean_body(draft.body)
         data['body'] = plain_text(data['body_html'])
@@ -226,6 +243,8 @@ def approve_send(group, actor, draft_id, revision, approval_hash, key, generatio
     lock_band(group)
     require_booking(actor, group, MANAGERS)
     draft = BookingDraft.objects.get(group=group, pk=draft_id)
+    if draft.campaign_id and draft.campaign.delivery != 'send':
+        raise ValidationError('This campaign can only create Gmail drafts.')
     existing = BookingOutreachMessage.objects.filter(group=group, draft=draft).first()
     if existing:
         if existing.actor_id == actor.pk and existing.idempotency_key == key:
@@ -244,9 +263,10 @@ def approve_send(group, actor, draft_id, revision, approval_hash, key, generatio
     recent = BookingOutreachMessage.objects.filter(group=group, created_at__gte=now-timedelta(days=1))
     if recent.count() >= settings.BOOKING_SEND_DAILY_LIMIT:
         raise ValidationError('The band’s daily send approval limit has been reached.')
-    recipients = {data['to'], *data['cc'], *data['bcc']}
+    recipients = {address.lower() for address in [data['to'], *data['cc'], *data['bcc']]}
     for previous in recent:
-        if recipients & {previous.snapshot['to'], *previous.snapshot['cc'], *previous.snapshot['bcc']}:
+        prior = previous.snapshot
+        if any(address.lower() in recipients for address in [prior['to'], *prior['cc'], *prior['bcc']]):
             raise ValidationError('A message to one of these recipients was approved in the last 24 hours. Review delivery history first.')
     job = BookingJob.objects.create(group=group, actor=actor, kind='gmail_send', idempotency_key=key,
         credential_generation=account.generation, run_after=now)

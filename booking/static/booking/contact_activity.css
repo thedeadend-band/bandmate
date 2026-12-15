@@ -21,11 +21,29 @@
   stroke-width: 1.8;
 }
 .booking-table .digital-contact { text-align: center; }
-.digital-contact .contact-check {
-  display: inline-grid;
+.contact-channels {
+  display: inline-flex;
+  vertical-align: middle;
+  gap: 2px;
+}
+.contact-channel {
+  display: grid;
   place-items: center;
-  color: color-mix(in srgb, #21ba7b 72%, var(--text-primary));
-  font-size: 1.1rem;
-  font-weight: bold;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+}
+a.contact-channel:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--accent-blue) 15%, transparent);
+}
+.contact-channel svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .booking-table .activity-sort { white-space: nowrap; color: inherit; text-decoration: none; }

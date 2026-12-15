@@ -1,10 +1,36 @@
 {% extends "player/base.html" %}
+{% load static player_tags %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'booking/campaign.css' %}">{% endblock %}
 {% block title %}Booking · Outreach{% endblock %}
 {% block content %}
 <div class="section-header">
   <h1 class="page-title">Booking · Outreach</h1>
   <a class="btn btn-add" href="{% url 'booking:template_new' %}">+ Email template</a>
 </div>
+<section class="booking-panel campaign-panel" id="campaigns">
+  <div class="campaign-heading">
+    <h2>Email campaigns</h2>
+    {% if can_draft or can_send %}<a class="btn btn-add" href="{% url 'booking:campaign_new' %}">Start email campaign</a>{% endif %}
+  </div>
+  {% if account %}
+    <p>Choose one or more locations and prepare a separate email for each booking contact.</p>
+    {% include "booking/campaign_mailbox.html" %}
+  {% else %}
+    <p>Connect Gmail to start an email campaign. {% if user.is_staff %}<a href="{% url 'admin_home' %}#gmail-settings">Open Gmail settings</a>{% else %}Ask a site admin to connect this band’s mailbox in Settings.{% endif %}</p>
+  {% endif %}
+  {% if campaigns %}
+    <div class="feature-table-scroll">
+      <table class="feature-table" aria-label="Email campaigns">
+        <thead><tr><th>Campaign</th><th>Created</th><th>Locations</th><th>Gmail drafts created</th><th>Sent</th></tr></thead>
+        <tbody>{% for campaign in campaigns %}
+          <tr><td><a href="{% url 'booking:campaign' campaign.pk %}">{{ campaign.name }}</a></td>
+            <td>{% local_timestamp campaign.created_at %}</td><td>{{ campaign.total }}</td>
+            <td>{{ campaign.saved }}</td><td>{{ campaign.sent }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
 <section class="booking-panel" id="epk">
   <h2>EPK</h2>
   {% if epk_url %}<p><a href="{{ epk_url }}" target="_blank" rel="noopener noreferrer">{{ epk_url }}</a></p>

@@ -1,0 +1,102 @@
+{% extends "player/base.html" %}
+{% load static l10n %}
+{% block title %}New email campaign · Outreach{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'booking/campaign.css' %}">
+<link rel="stylesheet" href="{% static 'booking/contact_activity.css' %}">
+<link rel="stylesheet" href="{% static 'booking/outreach_editor.css' %}">
+{% endblock %}
+{% block content %}
+<a class="back-link" href="{% url 'booking:drafts' %}#campaigns">Back to Outreach</a>
+<h1 class="page-title">New email campaign</h1>
+<div class="feature-content campaign-page">
+  {% include 'booking/campaign_mailbox.html' %}
+  <form method="post" id="campaign-form">
+    {% csrf_token %}
+    {{ form.operation_key }}
+    {% if form.errors or filters.errors %}
+      <div class="error-message" role="alert">
+        {{ form.non_field_errors }}{{ form.operation_key.errors }}{{ form.action.errors }}{{ filters.zone.errors }}
+        {% if not form.non_field_errors %}Check the highlighted fields below.{% endif %}
+      </div>
+    {% endif %}
+    <section class="booking-panel campaign-panel">
+      <div class="campaign-heading">
+        <h2>1. Choose locations</h2>
+        <strong id="selection-count" aria-live="polite"></strong>
+      </div>
+      <p class="campaign-note">Only locations with an eligible booking email are listed. Choose one location per email address. Changing filters clears selections outside the results.{% if config.outreach_radius_miles != None %} Your band's outreach limit is {{ config.outreach_radius_miles }} miles.{% endif %}</p>
+      <div class="campaign-filters" id="campaign-filters">
+        {{ filters.zone }}
+        <div>{{ filters.type.label_tag }}{{ filters.type }}{{ filters.type.errors }}</div>
+        {% if config.home_latitude != None %}
+          <div>{{ filters.miles.label_tag }}{{ filters.miles }}{{ filters.miles.errors }}</div>
+        {% else %}<p class="campaign-note">Set your band’s home base in Settings to filter by miles.</p>{% endif %}
+        <div>{{ filters.contacted.label_tag }}{{ filters.contacted }}{{ filters.contacted.errors }}</div>
+        <div id="date-filter">{{ filters.date.label_tag }}{{ filters.date }}{{ filters.date.errors }}</div>
+        <button class="btn btn-secondary" type="button" id="clear-filters">Reset filters</button>
+      </div>
+      <noscript><button class="btn btn-secondary" type="submit" name="action" value="filter" formnovalidate>Apply filters</button></noscript>
+      <div class="feature-table-scroll campaign-audience">
+        <table class="feature-table" aria-label="Available locations">
+          <thead><tr>
+            <th><input type="checkbox" id="select-visible" aria-label="Select all matching locations" title="Select all matching locations"></th>
+            <th>Location</th><th>Type</th><th>Booking contact</th><th>From home</th><th>Date last contacted</th>
+          </tr></thead>
+          <tbody>
+          {% for row in locations %}
+            <tr data-location data-kind="{{ row.location_type }}" data-miles="{{ row.home_distance|default_if_none:''|unlocalize }}"
+                data-email="{{ row.booking_contact.email|lower }}" data-last="{{ row.last_contacted|date:'c' }}">
+              <td><input id="location-{{ row.pk }}" type="checkbox" name="locations" value="{{ row.pk }}"{% if row.pk|stringformat:"s" in form.selected %} checked{% endif %}></td>
+              <td><label for="location-{{ row.pk }}">{{ row.name }}</label>{% if row.city %}<small>{{ row.city }}{% if row.state %}, {{ row.state }}{% endif %}</small>{% endif %}</td>
+              <td>{{ row.get_location_type_display }}</td>
+              <td>{{ row.booking_contact.name }}<small>{{ row.booking_contact.email }}</small></td>
+              <td>{% if row.home_distance != None %}{{ row.home_distance|floatformat:1 }} mi{% else %}—{% endif %}</td>
+              <td>{% if row.last_contacted %}{% include 'booking/contact_activity.html' with record=row detail=False %}{% else %}Never{% endif %}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p id="no-matches" {% if locations %}hidden{% endif %}>No eligible locations match. Check the filters or add a booking contact with an email address to a <a href="{% url 'booking:locations' %}">location</a>.</p>
+      <p id="duplicate-warning" class="error-message" role="alert" hidden></p>
+    </section>
+    <section class="booking-panel campaign-panel">
+      <h2>2. Prepare your message</h2>
+      <div class="campaign-filters">
+        <div>{{ form.name.label_tag }}{{ form.name }}{{ form.name.errors }}</div>
+        <div>{{ form.year.label_tag }}{{ form.year }}{{ form.year.errors }}</div>
+      </div>
+      <div class="campaign-filters campaign-templates">
+        {% for kind, field in form.template_fields %}
+          <div data-template="{{ kind }}"><label for="{{ field.id_for_label }}">{{ field.label }} template</label>{{ field }}{{ field.errors }}</div>
+        {% endfor %}
+      </div>
+      <details class="campaign-values" {% if form.available_dates.errors or form.prior_contact_context.errors %}open{% endif %}>
+        <summary>Availability and prior contact details</summary>
+        <p>These values apply to every selected location. Fill them in if your message uses their placeholders.</p>
+        <div class="campaign-filters">
+          <div>{{ form.available_dates.label_tag }}{{ form.available_dates }}{{ form.available_dates.errors }}</div>
+          <div>{{ form.prior_contact_context.label_tag }}{{ form.prior_contact_context }}{{ form.prior_contact_context.errors }}</div>
+        </div>
+      </details>
+      <div id="custom-message" class="wiz-form email-form">
+        <p class="campaign-note">This message goes to locations without a selected template. Use <code>{% verbatim %}{{venue_name}}{% endverbatim %}</code> for the location and <code>{% verbatim %}{{contact_name}}{% endverbatim %}</code> for the booker.</p>
+        {% include "player/feature_form_fields.html" with form=form.message %}
+      </div>
+    </section>
+    <div class="booking-panel campaign-panel">
+      <h2>3. Choose delivery</h2>
+      <p>You’ll review each email before confirming. {% if can_draft %}Drafts go to Gmail’s Drafts folder and remain unsent.{% endif %}</p>
+      <div class="feature-actions">
+        {% if can_draft %}<button class="btn btn-secondary" name="action" value="draft">Create Gmail drafts</button>{% endif %}
+        {% if can_send %}<button class="btn btn-add" name="action" value="send">Review and send</button>{% endif %}
+      </div>
+    </div>
+  </form>
+</div>
+{% endblock %}
+{% block extra_scripts %}
+{% include 'booking/outreach_editor.html' %}
+<script defer src="{% static 'booking/campaign.js' %}"></script>
+{% endblock %}

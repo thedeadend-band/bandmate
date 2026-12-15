@@ -1,0 +1,38 @@
+{% extends "player/base.html" %}
+{% load static %}
+{% block title %}Review · {{ campaign.name }}{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'booking/campaign.css' %}">
+<link rel="stylesheet" href="{% static 'booking/outreach_editor.css' %}">
+{% endblock %}
+{% block content %}
+<a class="back-link" href="{% url 'booking:campaign' campaign.pk %}">Back to campaign</a>
+<h1 class="page-title">Review · {{ campaign.name }}</h1>
+<div class="feature-content campaign-page">
+  <p>{{ items|length }} separate email{{ items|length|pluralize }} from <strong>{{ account.mailbox }}</strong> · No copies or attachments</p>
+  {% for draft, data in items %}
+    <section class="booking-panel campaign-panel">
+      <div class="campaign-heading">
+        <h2>{{ draft.location.name }}</h2>
+        <a href="{% url 'booking:draft' draft.pk %}">Edit email</a>
+      </div>
+      <p>To <strong>{{ draft.contact.name }} &lt;{{ data.to }}&gt;</strong>{% if draft.contact.contact_preference %} · Preferred contact via {{ draft.contact.get_contact_preference_display }}{% endif %}</p>
+      <h3>{{ data.subject }}</h3>
+      {% include "booking/email_body.html" with body=data.body_html|default:data.body rich=data.body_html fallback=data.body %}
+    </section>
+  {% endfor %}
+  <form method="post" action="{% url 'booking:campaign' campaign.pk %}" class="booking-panel campaign-panel">
+    {% csrf_token %}
+    <input type="hidden" name="token" value="{{ token }}">
+    {% if campaign.delivery == 'draft' %}
+      <p>These emails will stay in Gmail’s Drafts folder until someone sends or deletes them there.</p>
+      <label><input type="checkbox" name="confirm" value="draft_exact_campaign" required> I approve creating these drafts in {{ account.mailbox }}.</label>
+      <div class="feature-actions"><button class="btn btn-add" name="action" value="approve">Create {{ items|length }} Gmail draft{{ items|length|pluralize }}</button></div>
+    {% else %}
+      <p>Approval queues each email for delivery. This band can approve up to {{ daily_limit }} emails and one per recipient in 24 hours.</p>
+      <label><input type="checkbox" name="confirm" value="send_exact_campaign" required> I reviewed every recipient, sender and message and authorize sending these exact emails.</label>
+      <div class="feature-actions"><button class="btn btn-add" name="action" value="approve">Approve and send {{ items|length }} email{{ items|length|pluralize }}</button></div>
+    {% endif %}
+  </form>
+</div>
+{% endblock %}
