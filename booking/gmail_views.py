@@ -18,7 +18,9 @@ from calendar_integrations.models import CalendarGoogleAccount, GroupCalendarRol
 from calendar_integrations.services.google import ProviderError
 from player.group_permissions import audit, role_for
 from .connection_views import manager
-from .models import GmailOAuthState, BookingGmailConnection, BookingSettings
+from .models import GmailOAuthState, BookingGmailConnection, BookingSettings, BookingContactSync
+from .services.contact_activity import clear_contact_sync
+from .services.records import lock_band
 from .services.connections import exchange_gmail_code, gmail_profile, gmail_configured, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
 
 
@@ -107,6 +109,8 @@ def callback(request):
             connection = BookingGmailConnection.objects.get(group_id=state.group_id)
             if connection.generation != state.connection_generation:
                 raise ProviderError('connection_changed')
+            if connection.mailbox != mailbox:
+                clear_contact_sync(state.group)
             # Database unique mailbox constraint handles simultaneous callbacks.
             # Never expose which other band has a conflicting mailbox.
             connection.mailbox, connection.refresh_ciphertext = mailbox, encrypted
@@ -117,6 +121,8 @@ def callback(request):
             connection.history_scope_hash = ''
             connection.generation += 1
             connection.save()
+            BookingContactSync.objects.filter(connection=connection).update(
+                generation=connection.generation, checkpoint={}, next_run_at=timezone.now())
             audit(state.group, request.user, 'booking.gmail.connected', connection.pk)
         return redirect(reverse('admin_home') + '#gmail-settings')
     except Exception:
@@ -128,11 +134,37 @@ def callback(request):
 
 @login_required
 @require_POST
+@transaction.atomic
+def contact_sync(request):
+    manager(request)
+    group = request.active_group
+    lock_band(group)
+    manager(request)
+    connection = BookingGmailConnection.objects.filter(group=group, is_connected=True).first()
+    if (not connection or GMAIL_READ_SCOPE not in connection.granted_scopes
+            or request.POST.get('generation') != str(connection.generation)):
+        return HttpResponseBadRequest('Gmail authorization changed. Refresh Settings and try again.')
+    action = request.POST.get('sync')
+    if action == 'disable':
+        clear_contact_sync(group)
+    elif action == 'enable':
+        BookingContactSync.objects.update_or_create(connection=connection, defaults={
+            'generation': connection.generation, 'approved_by': request.user,
+            'checkpoint': {}, 'next_run_at': timezone.now(), 'error_code': ''})
+    else:
+        return HttpResponseBadRequest('Choose whether to sync Gmail contact activity.')
+    audit(group, request.user, 'booking.gmail.contact_sync_' + action, connection.pk)
+    return redirect(reverse('admin_home') + '#gmail-settings')
+
+
+@login_required
+@require_POST
 def disconnect(request):
     manager(request)
     with transaction.atomic():
         BookingSettings.objects.filter(group=request.active_group).update(updated_at=F('updated_at'))
         manager(request)
+        clear_contact_sync(request.active_group)
         BookingGmailConnection.objects.filter(group=request.active_group).update(mailbox=None,
             refresh_ciphertext='', granted_scopes=[], is_connected=False, history_id='', history_scope_hash='',
             generation=F('generation') + 1, tested_at=None, last_error_code='')

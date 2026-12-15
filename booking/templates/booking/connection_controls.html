@@ -85,6 +85,22 @@
   <button class="btn btn-add" type="submit">Save Gmail OAuth settings</button>
 </form>
 {% if gmail_configured and gmail.is_connected %}<p>Connected mailbox: <strong>{{ gmail.mailbox }}</strong>. {% if gmail_send_enabled %}Reviewed sending authorized.{% else %}Read-only authorization.{% endif %}</p>
+<form method="post" action="{% url 'booking:gmail_contact_sync' %}" class="wiz-form">
+  {% csrf_token %}<input type="hidden" name="generation" value="{{ gmail.generation }}">
+  <h3>Booking contact activity</h3>
+  <p>Check Gmail every 10 minutes for mail exchanged with saved booking contacts. Band members see the latest date and unread inbox status. This uses address headers, dates and labels only. No email content is sent to AI.</p>
+  {% if gmail.contact_sync %}
+    {% if gmail.contact_sync.error_code %}
+      <p role="alert">Contact sync needs attention ({{ gmail.contact_sync.error_code }}). The worker will retry automatically.</p>
+      <button class="btn btn-secondary" name="sync" value="enable">Retry contact sync</button>
+    {% elif gmail.contact_sync.synced_at %}
+      <p>Last synced {% local_timestamp gmail.contact_sync.synced_at %}</p>
+    {% else %}<p>Waiting for the Booking worker to finish the first sync.</p>{% endif %}
+    <button class="btn btn-secondary" name="sync" value="disable">Stop sync and clear Gmail activity</button>
+  {% else %}
+    <button class="btn btn-secondary" name="sync" value="enable">Enable contact sync</button>
+  {% endif %}
+</form>
 <form method="post" action="{% url 'booking:test_connection' 'gmail' %}">{% csrf_token %}
 <input type="hidden" name="operation_key" value="{{ gmail_test_key }}"><button class="btn btn-secondary" type="submit">Test Gmail connection</button></form>
 {% else %}<p>No active Gmail connection.</p>{% endif %}

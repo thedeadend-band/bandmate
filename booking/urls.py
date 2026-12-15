@@ -53,6 +53,7 @@ urlpatterns = [
     path('gmail/connect/', gmail_views.connect, name='gmail_connect'),
     path('gmail/callback/', gmail_views.callback, name='gmail_callback'),
     path('gmail/disconnect/', gmail_views.disconnect, name='gmail_disconnect'),
+    path('gmail/contact-sync/', gmail_views.contact_sync, name='gmail_contact_sync'),
     path('records/export/', record_views.export_records, name='export_records'),
     path('records/<str:kind>/', record_views.directory, name='directory'),
     path('records/<str:kind>/new/', record_views.edit_record, name='record_new'),

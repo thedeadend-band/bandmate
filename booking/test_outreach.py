@@ -212,6 +212,27 @@ class OutreachTests(TestCase):
         draft.refresh_from_db()
         self.assertEqual(draft.ai_suggestion['body'], '<ol><li>Music</li><li>Videos</li></ol><p>Hello <b>Booker</b></p>')
 
+    def test_only_confirmed_outreach_updates_recipients_without_gmail_sync(self):
+        from .models import BookingContactActivity
+        draft = self.draft()
+        draft.cc = ['assistant@example.org']
+        draft.bcc = ['agent@example.org']
+        draft.save()
+        message = self.approved(draft)
+        self.assertFalse(BookingContactActivity.objects.exists())
+        with patch('booking.services.mail_delivery.http_json', side_effect=self.http):
+            process_batch()
+        message.refresh_from_db()
+        self.assertEqual(message.status, 'sent')
+        self.assertSetEqual(set(BookingContactActivity.objects.filter(group=self.a,
+            outreach_at=message.sent_at).values_list('email_key', flat=True)),
+            {digest(address) for address in (draft.to, *draft.cc, *draft.bcc)})
+        for kind in ('locations', 'opportunities', 'contacts'):
+            records = self.client.get(reverse('booking:directory', args=[kind])).context['page']
+            self.assertEqual(records[0].last_contacted, message.sent_at)
+        self.login(group=self.b)
+        self.assertIsNone(self.client.get(reverse('booking:locations')).context['page'][0].last_contacted)
+
     def test_preview_is_local_and_requires_explicit_csrf_manager_send(self):
         draft = self.draft()
         with patch('booking.services.mail_delivery.http_json') as http:

@@ -187,6 +187,9 @@ def import_page(job, client=None):
 @transaction.atomic
 def purge_messages(group, *, expired_only=False, source_keys=None):
     lock_band(group)
+    if not expired_only and source_keys is None:
+        from .contact_activity import clear_contact_sync
+        clear_contact_sync(group)
     rows = BookingConversationReference.objects.filter(group=group, purged=False)
     if expired_only:
         rows = rows.filter(expires_at__lte=timezone.now())

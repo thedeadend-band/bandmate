@@ -145,6 +145,8 @@ def save_connection_settings(request, action):
                             connection.history_id = ''
                             connection.history_scope_hash = ''
                             connection.save()
+                            from .services.contact_activity import clear_contact_sync
+                            clear_contact_sync(group)
                             GmailOAuthState.objects.filter(group=group, consumed=False).update(consumed=True, verifier_ciphertext='')
                             audit(group, request.user, 'booking.gmail.oauth_client_updated', connection.pk)
                     if not gmail_form.errors:

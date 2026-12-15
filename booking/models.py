@@ -91,6 +91,29 @@ class BookingGmailConnection(models.Model):
     history_scope_hash = models.CharField(max_length=64, blank=True)
 
 
+class BookingContactSync(models.Model):
+    """Continuous metadata access is approved separately for one Gmail grant."""
+    connection = models.OneToOneField(BookingGmailConnection, on_delete=models.CASCADE, related_name='contact_sync')
+    generation = models.PositiveIntegerField()
+    approved_by = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
+    next_run_at = models.DateTimeField(default=timezone.now)
+    synced_at = models.DateTimeField(null=True)
+    checkpoint = models.JSONField(default=dict)
+    error_code = models.CharField(max_length=64, blank=True)
+
+
+class BookingContactActivity(models.Model):
+    group = models.ForeignKey('player.Group', on_delete=models.CASCADE)
+    email_key = models.CharField(max_length=64)
+    outreach_at = models.DateTimeField(null=True)
+    gmail_at = models.DateTimeField(null=True)
+    gmail_checked_at = models.DateTimeField(null=True)
+    unread_inbox = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['group', 'email_key'], name='booking_activity_address')]
+
+
 class GmailOAuthState(models.Model):
     digest = models.CharField(max_length=64, unique=True)
     group = models.ForeignKey('player.Group', on_delete=models.CASCADE)

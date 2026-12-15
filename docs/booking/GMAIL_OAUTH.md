@@ -25,6 +25,32 @@ case and enforces one mailbox per band through a unique DB constraint. A collisi
 never discloses the other band's identity.
 [Profile API](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile).
 
+## Booking contact activity
+
+In **Settings → Gmail**, a site admin can choose **Enable contact sync** for the
+connected band. The regular Booking worker checks the mailbox about every ten
+minutes after completing a pass. Initial history runs in batches and can take
+longer. Settings shows the last completed sync and retry errors. This feature
+works independently of AI jobs and Gmail send permission.
+
+BandMate searches for saved booking addresses and checks the actual From header
+on received mail and To, Cc and Bcc on sent mail. The worker reads address
+headers, labels and delivery timestamps, without fetching subjects, snippets,
+bodies or attachments. It skips drafts, spam and trash. An unread badge means
+at least one received message from that address is unread in the inbox, even if a
+newer message was sent. Reading or archiving the message in Gmail clears the badge
+on the next completed check. The sync never marks messages read.
+
+Locations and opportunities share activity with their linked contact. Confirmed
+outreach updates the date immediately even when contact sync is off. Gmail can
+advance this date. The date records the latest known exchange, so deleting mail
+does not move it backward. Stopping sync, disconnecting or changing the mailbox,
+or removing imported email data clears synced activity and preserves confirmed
+outreach. The worker stores address hashes, timestamps, unread flags and
+pagination checkpoints separately from Gmail Search evidence.
+
+## Authorization and imports
+
 Refresh tokens are encrypted with the band's `gmail-refresh` purpose. Explicit
 profile tests run in the Booking worker, with fresh feature/role/generation checks,
 bounded retries and visible sanitized errors. A revoked grant disconnects only

@@ -1,9 +1,11 @@
 {% extends "player/base.html" %}
-{% load player_tags %}
+{% load player_tags static %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'booking/contact_activity.css' %}">{% endblock %}
 {% block title %}{{ record.name }} – Booking{% endblock %}
 {% block content %}<div class="wiz-content feature-content">
 {% if kind == 'contacts' %}<a class="back-link" href="{% url 'booking:contacts' %}">Back to Contacts</a>{% endif %}
 <h1 class="page-title">{{ record.name }}</h1>
+{% if kind == 'contacts' or kind == 'opportunities' %}<p>{% include "booking/contact_activity.html" with detail=True %}</p>{% endif %}
 {% if record.address or record.city or record.state %}<p>{{ record.address }}{% if record.address and record.city %}<br>{% endif %}{{ record.city }}{% if record.city and record.state %}, {% endif %}{{ record.state }}</p>{% endif %}
 {% if home_distance != None %}<p>{% if kind == 'contacts' or kind == 'artists' %}Nearest location · {% endif %}{{ home_distance|floatformat:1 }} mi from home</p>{% endif %}
 {% include 'booking/record_research_fields.html' with item=record %}

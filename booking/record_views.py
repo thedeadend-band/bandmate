@@ -18,7 +18,8 @@ from player.group_permissions import audit
 from .permissions import require_booking
 from .models import BookingArtistGig, BookingContact, BookingSettings, BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression
 from .record_forms import FORMS, FollowUpForm, SuppressionForm
-from .services.directory import LINK_COLUMNS, contact_links, sort_directory
+from .services.contact_activity import attach_activity
+from .services.directory import LINK_COLUMNS, contact_links, has_digital_contact, imported_channels, sort_directory
 from .services.geography import distance_filter, location_map_data, record_distance
 from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band
 
@@ -79,13 +80,19 @@ def directory(request, kind):
     miles = '' if kind == 'contacts' else request.GET.get('miles', '').strip()
     rows, distance_error = distance_filter(rows, config, miles)
     sorting = {}
+    if kind == 'locations':
+        for row in rows:
+            row.city_state = ', '.join(filter(None, (row.city, row.state)))
+            row.booking_contact = next((contact for contact in row.linked_contacts
+                if not suppressions.blocked(contact)), None)
+        imported = imported_channels(request.active_group, (row.booking_contact for row in rows if row.booking_contact))
+        for row in rows:
+            contact = row.booking_contact
+            row.has_contact_info = has_digital_contact(contact, imported[contact.identity] if contact else {})
+    if kind in ('locations', 'contacts', 'opportunities'):
+        attach_activity(request.active_group, rows, kind)
     if kind in ('locations', 'contacts'):
-        if kind == 'locations':
-            for row in rows:
-                row.city_state = ', '.join(filter(None, (row.city, row.state)))
-                row.booking_contact = next((contact for contact in row.linked_contacts
-                    if not suppressions.blocked(contact)), None)
-        elif request.GET.get('sort') in LINK_COLUMNS:
+        if kind == 'contacts' and request.GET.get('sort') in LINK_COLUMNS:
             contact_links(request.active_group, rows)
         sorting = sort_directory(rows, kind, request.GET, config.home_latitude is not None)
     if kind == 'opportunities':
@@ -95,17 +102,23 @@ def directory(request, kind):
         if request.GET.get('local_only') == 'yes':
             rows = [row for row in rows if not row.ranking['excluded'] and not row.ranking['outside_radius']]
         rows.sort(key=lambda row: (-row.ranking['score'], row.name.casefold()))
+        if request.GET.get('sort') == 'last_contacted':
+            descending = request.GET.get('dir') != 'asc'
+            rows.sort(key=lambda row: row.last_contacted.timestamp() if row.last_contacted else
+                      float('-inf' if descending else 'inf'), reverse=descending)
+            sorting = {'sort': 'last_contacted', 'direction': 'desc' if descending else 'asc'}
     page = Paginator(rows, 30).get_page(request.GET.get('page'))
     if kind == 'contacts' and sorting['sort'] not in LINK_COLUMNS:
         contact_links(request.active_group, page.object_list)
-    if sorting:
+    if sorting.get('headers'):
         for row in page:
             row.directory_tags = row.tags.replace('_', ' ')
     params = {'q': query, 'miles': miles}
-    if sorting:
-        params.update(sort=sorting['sort'], dir=sorting['direction'])
     if kind == 'opportunities':
         params.update({key: request.GET.get(key) for key in ('year', 'stage', 'local_only')})
+        sorting['filter_query'] = urlencode({key: value for key, value in params.items() if value})
+    if 'sort' in sorting:
+        params.update(sort=sorting['sort'], dir=sorting['direction'])
     return render(request, 'booking/directory.html', {'nav_active': 'booking', 'kind': kind, **sorting, 'miles': miles,
         'page_query': urlencode({key: value for key, value in params.items() if value}),
         'distance_error': distance_error, 'home_configured': config.home_latitude is not None,
@@ -225,11 +238,16 @@ def record_detail(request, kind, record_id):
             if not index.blocked(row)]
     config = BookingSettings.objects.get(group=request.active_group)
     template = 'booking/location_detail.html' if kind == 'locations' else 'booking/record_detail.html'
+    details = location_details(record, index, evidence) if kind == 'locations' else {}
+    if kind == 'locations':
+        record.booking_contact = details['contact']
+    if kind in ('locations', 'contacts', 'opportunities'):
+        attach_activity(request.active_group, [record], kind)
     return render(request, template, {'nav_active': 'booking', 'kind': kind, 'record': record,
         'related': related,
         'locations': record.locations.filter(group=request.active_group, is_archived=False)
             if kind == 'contacts' else [],
-        **(location_details(record, index, evidence) if kind == 'locations' else {}),
+        **details,
         'blocked': index.blocked(record), 'no_contact': index.blocked(record, sending=True),
         'drafts': BookingDraft.objects.filter(group=request.active_group, opportunity=record).order_by('-created_at') if kind == 'opportunities' else [],
         'can_edit': role in EDIT_ROLES and not record.is_archived,

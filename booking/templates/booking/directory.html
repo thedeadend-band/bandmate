@@ -1,6 +1,7 @@
 {% extends "player/base.html" %}
 {% load static %}
 {% block extra_head %}
+{% if headers or kind == 'opportunities' %}<link rel="stylesheet" href="{% static 'booking/contact_activity.css' %}">{% endif %}
 {% if headers %}<link rel="stylesheet" href="{% static 'booking/directory.css' %}">{% endif %}
 {% if map_locations %}
 <link rel="stylesheet" href="{% static 'booking/vendor/leaflet/leaflet.css' %}">
@@ -26,7 +27,7 @@
   <label><input type="checkbox" name="local_only" value="yes"{% if request.GET.local_only == 'yes' %} checked{% endif %}> Within booking area</label>
   {% endif %}
   {% if kind != 'contacts' %}{% include "booking/distance_filter.html" %}{% endif %}
-  {% if headers %}
+  {% if sort %}
     <input type="hidden" name="sort" value="{{ sort }}">
     <input type="hidden" name="dir" value="{{ direction }}">
   {% endif %}
@@ -46,6 +47,9 @@
 {% else %}
 <th>Name</th>
 {% if kind == "opportunities" %}<th>Location</th><th>Contact</th>
+<th scope="col"{% if sort %} aria-sort="{% if direction == 'desc' %}descending{% else %}ascending{% endif %}"{% endif %}>
+  <a class="activity-sort" href="?sort=last_contacted&amp;dir={% if direction == 'desc' %}asc{% else %}desc{% endif %}{% if filter_query %}&amp;{{ filter_query }}{% endif %}#booking-records">Date Last Contacted <span aria-hidden="true">{% if not sort %}↕{% elif direction == 'desc' %}↓{% else %}↑{% endif %}</span></a>
+</th>
 {% elif kind == 'artists' %}<th>Base or region</th><th>Watchlist group</th><th>Schedule</th>
 {% else %}<th>City</th>{% endif %}
 {% if kind == 'opportunities' %}<th>Year / stage</th><th>Dates</th>{% endif %}
@@ -62,14 +66,18 @@
   <td>{% include "booking/directory_link.html" with link=record.official_link %}</td>
   <td>{% for link in record.social_links %}{% include "booking/directory_link.html" %}{% if not forloop.last %}<br>{% endif %}{% empty %}—{% endfor %}</td>
   <td>{% include "booking/directory_link.html" with link=record.contact_link %}</td>
+  <td>{% include "booking/contact_activity.html" %}</td>
 {% elif kind == 'locations' %}
   <td>{{ record.get_location_type_display }}</td>
   <td>{{ record.city_state|default:"—" }}</td>
   <td>{{ record.capacity|default_if_none:"—" }}</td>
   <td>{% if record.booking_contact %}<a href="{% url 'booking:contact_detail' record.booking_contact.pk %}">{{ record.booking_contact.name }}</a>{% else %}—{% endif %}</td>
+  <td class="digital-contact">{% if record.has_contact_info %}<span class="contact-check" role="img" aria-label="Digital contact available" title="Email, web form or social media available">✓</span>{% else %}<span title="No digital contact available" aria-label="No digital contact available">—</span>{% endif %}</td>
+  <td>{% include "booking/contact_activity.html" %}</td>
 {% elif kind == 'opportunities' %}
 <td>{% if record.venue_id %}<a href="{% url 'booking:location_detail' record.venue_id %}">{{ record.venue.name }}</a>{% else %}—{% endif %}</td>
 <td>{% if record.contact_id %}<a href="{% url 'booking:contact_detail' record.contact_id %}">{{ record.contact.name }}</a>{% else %}—{% endif %}</td>
+<td>{% include "booking/contact_activity.html" %}</td>
 {% elif kind == 'artists' %}<td>{{ record.base_or_region|default:record.city|default:"—" }}</td><td>{{ record.watchlist_group|default:"—" }}</td><td>{% if record.schedule_url %}<a href="{{ record.schedule_url }}" rel="noopener noreferrer">Schedule</a>{% else %}—{% endif %}</td>
 {% else %}<td>{{ record.city|default:"—" }}</td>{% endif %}
 {% if kind == 'opportunities' %}
@@ -78,7 +86,7 @@
 <td>{{ record.event_date|default:"Date needed" }}<br>{% if record.verified_deadline %}Verified deadline: {{ record.verified_deadline }}{% else %}Deadline unknown{% endif %}</td>
 {% endif %}
 {% if home_configured %}<td>{% if record.home_distance != None %}{{ record.home_distance|floatformat:1 }} mi{% else %}Unknown{% endif %}</td>{% endif %}</tr>
-{% empty %}<tr><td colspan="{% if headers %}{{ headers|length }}{% elif kind == 'artist_gigs' %}2{% elif kind == 'opportunities' %}5{% else %}4{% endif %}">No matching records.</td>{% if not headers and home_configured %}<td></td>{% endif %}</tr>{% endfor %}
+{% empty %}<tr><td colspan="{% if headers %}{{ headers|length }}{% elif kind == 'artist_gigs' %}2{% elif kind == 'opportunities' %}6{% else %}4{% endif %}">No matching records.</td>{% if not headers and home_configured %}<td></td>{% endif %}</tr>{% endfor %}
 </tbody></table></div>
 {% include "booking/pagination.html" %}
 {% endblock %}

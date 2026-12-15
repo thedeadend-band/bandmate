@@ -17,7 +17,7 @@ def web_link(value):
     return {'url': url, 'label': label}
 
 
-def contact_links(group, rows):
+def imported_channels(group, rows):
     # Imports keep the venue's official URL separately from the contact's website.
     # Read the selected source columns once, including for existing imports.
     fields = {row.identity: {} for row in rows}
@@ -28,6 +28,24 @@ def contact_links(group, rows):
         for key in ('official_url', 'official_website', 'social_media_url', 'contact_url'):
             if data.get(key):
                 fields[identity].setdefault(key, data[key])
+    return fields
+
+
+def has_digital_contact(contact, imported):
+    if not contact:
+        return False
+    if contact.email.strip() or any(valid_url(value) for value in (
+            contact.contact_form, contact.booking_form, contact.facebook, contact.instagram,
+            imported.get('contact_url'), imported.get('social_media_url'))):
+        return True
+    # A generic website alone is not a way to reach the booker.
+    site = web_link(contact.website)
+    return bool(site and (contact.contact_preference in ('artist_form', 'general_form', 'contact_page', 'official_social')
+                          or site['label'] in ('Facebook', 'Instagram')))
+
+
+def contact_links(group, rows):
+    fields = imported_channels(group, rows)
     for row in rows:
         data = fields[row.identity]
         official = data.get('official_url') or data.get('official_website')
@@ -58,6 +76,7 @@ LOCATION_COLUMNS = {
     'city': ('City / state', lambda row: row.city_state),
     'capacity': ('Capacity', lambda row: row.capacity),
     'contact': ('Contact', lambda row: row.booking_contact.name if row.booking_contact else None),
+    'contact_info': ('Contact Info', lambda row: row.has_contact_info),
 }
 CONTACT_COLUMNS = {
     'name': ('Name', lambda row: row.name),
@@ -72,6 +91,7 @@ CONTACT_COLUMNS = {
 
 def sort_directory(rows, kind, params, home_configured):
     columns = (LOCATION_COLUMNS if kind == 'locations' else CONTACT_COLUMNS).copy()
+    columns['last_contacted'] = ('Date Last Contacted', lambda row: row.last_contacted)
     if home_configured:
         columns['distance'] = ('From home' if kind == 'locations' else 'Nearest location', lambda row: row.home_distance)
     sort = params.get('sort')

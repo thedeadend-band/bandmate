@@ -4,7 +4,8 @@
 
 The Booking worker processes explicitly queued OpenAI model-list/Gmail-profile
 checks, approved Gmail/public-URL/search/geocoding/AI research, explicit sends,
-uncertain-delivery reconciliation and approved conversation reads.
+uncertain-delivery reconciliation, approved conversation reads and optional
+[Gmail contact activity sync](GMAIL_OAUTH.md#booking-contact-activity).
 `booking_worker --once` processes one bounded batch; the long-running worker
 checks every 30 seconds. `booking_check` is read-only and prints no secrets.
 `booking_enqueue_due` advances AI schedules saved by a band admin under
@@ -18,7 +19,9 @@ AI requires reviewed model pricing plus the band's tested key and budget setting
 See [discovery provider setup](DISCOVERY_PROVIDERS.md). Never reset a started AI
 reservation or retry an uncertain paid request: reconcile actual provider usage
 before adjusting retained reservations. Scheduled cycles authorize public research
-through the saved schedule. Gmail requires approval for each run.
+through the saved schedule. Gmail imports require approval for each run.
+The regular worker runs metadata-only contact sync after an admin enables it
+in **Settings → Gmail**. The restricted AI-only worker modes skip this sync.
 
 `sync_google_calendars` now executes real sync and explicitly queued event writes.
 It has an independent lock/timer and works while Booking is OFF. Calendar selection starts after Google consent. Selected calendars sync on the

@@ -109,4 +109,7 @@ def process_batch(*, openai_only=False, review_ai=False):
             if job.kind == BookingJob.Kind.OPENAI_TEST:
                 BookingAIUsage.objects.get_or_create(job=job, attempt=job.attempts, defaults={'group': job.group,
                     'task_type': 'connection_test', 'key_fingerprint': fingerprint, 'result': code or status})
+    if not openai_only and not review_ai:
+        from .contact_sync import refresh_due
+        refresh_due()
     return len(ids)

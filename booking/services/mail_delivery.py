@@ -18,6 +18,7 @@ from booking.models import (BookingJob, BookingOutreachMessage, BookingMailRead,
     BookingOpportunity, BookingConversationReference, BookingReply, BookingGmailConnection)
 from .connections import authorized, gmail_refresh_parameters, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
 from .records import lock_band, digest
+from .contact_activity import record_outreach
 from .outreach import eligible, fingerprint, OutreachDistanceError
 
 
@@ -84,8 +85,17 @@ def confirmed(message, result, actor):
     # revoked during the call. Never convert a successful send into a retry.
     with transaction.atomic():
         lock_band(message.group)
+        sent_at = timezone.now()
+        if result.get('internalDate'):
+            # A reconciliation may confirm a message long after it was sent.
+            from datetime import datetime, timezone as dt_timezone
+            try:
+                sent_at = datetime.fromtimestamp(int(result['internalDate']) / 1000, dt_timezone.utc)
+            except (ValueError, OverflowError, TypeError, OSError):
+                pass
         BookingOutreachMessage.objects.filter(pk=message.pk).update(status='sent', gmail_message_id=result['id'],
-            gmail_thread_id=result['threadId'], sent_at=timezone.now(), error_code='')
+            gmail_thread_id=result['threadId'], sent_at=sent_at, error_code='')
+        record_outreach(message.group, message.snapshot, sent_at)
         BookingDraft.objects.filter(pk=message.draft_id, group=message.group).update(status='sent')
         BookingOpportunity.objects.filter(pk=message.draft.opportunity_id, group=message.group,
             stage__in=['discovered', 'needs_review', 'researching', 'qualified', 'ready_to_contact']).update(

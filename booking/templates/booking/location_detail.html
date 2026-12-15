@@ -1,7 +1,8 @@
 {% extends "player/base.html" %}
 {% load static player_tags %}
 {% block title %}{{ record.name }} · Locations · Booking{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'booking/location_detail.css' %}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'booking/location_detail.css' %}">
+<link rel="stylesheet" href="{% static 'booking/contact_activity.css' %}">{% endblock %}
 {% block content %}
 <article class="location-page feature-content">
   <a class="back-link" href="{% url 'booking:locations' %}">
@@ -32,6 +33,7 @@
     <div class="location-info">
       <section>
         <h2><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/></svg>Booking contact</h2>
+        <p>{% include "booking/contact_activity.html" with detail=True %}</p>
         {% if contact %}
           <a class="location-contact" href="{% url 'booking:contact_detail' contact.pk %}">{{ contact.name }} <span aria-hidden="true">→</span></a>
           {% if contact.contact_preference %}<p>Preferred method · {{ contact.get_contact_preference_display }}</p>{% endif %}

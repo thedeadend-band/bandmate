@@ -1,25 +1,17 @@
-"""Read-only Gmail adapter for explicitly scoped imports; no send methods."""
+"""Read-only Gmail adapter for approved metadata sync and scoped imports; no send methods."""
 from urllib.parse import urlencode, quote
 from calendar_integrations.services.google import http_json, ProviderError
 from booking.models import BookingGmailConnection, BookingResearchRun
 from .connections import authorized, gmail_refresh_parameters, GMAIL_READ_SCOPE
 
 
-class GmailReader:
-    def __init__(self, job):
-        self.job, self.token, self.profile_data = job, None, None
+class GmailReadClient:
+    """Read transport. Each workflow rechecks its own live authorization."""
+
+    token = None
 
     def check(self):
-        authorized(self.job)
-        run = BookingResearchRun.objects.filter(job=self.job, group_id=self.job.group_id, status='running').first()
-        if not run:
-            raise ProviderError('import_cancelled')
-        generation = run.scope['gmail_generation'] if run.kind == 'ai_gmail' else self.job.credential_generation
-        connection = BookingGmailConnection.objects.filter(group_id=self.job.group_id,
-            generation=generation, is_connected=True).first()
-        if not connection or GMAIL_READ_SCOPE not in connection.granted_scopes:
-            raise ProviderError('gmail_disconnected')
-        return connection
+        raise NotImplementedError
 
     def request(self, path, **params):
         connection = self.check()
@@ -36,7 +28,7 @@ class GmailReader:
             return http_json(url, token=self.token)
         except ProviderError as exc:
             if exc.status in (400, 401) and (not self.token or exc.status == 401):
-                BookingGmailConnection.objects.filter(pk=connection.pk, generation=self.job.credential_generation).update(
+                BookingGmailConnection.objects.filter(pk=connection.pk, generation=connection.generation).update(
                     is_connected=False, last_error_code='reauthorization_required')
             raise
 
@@ -48,6 +40,23 @@ class GmailReader:
             raise ProviderError('invalid_history_cursor')
         self.profile_data = data
         return data
+
+
+class GmailReader(GmailReadClient):
+    def __init__(self, job):
+        self.job, self.token, self.profile_data = job, None, None
+
+    def check(self):
+        authorized(self.job)
+        run = BookingResearchRun.objects.filter(job=self.job, group_id=self.job.group_id, status='running').first()
+        if not run:
+            raise ProviderError('import_cancelled')
+        generation = run.scope['gmail_generation'] if run.kind == 'ai_gmail' else self.job.credential_generation
+        connection = BookingGmailConnection.objects.filter(group_id=self.job.group_id,
+            generation=generation, is_connected=True).first()
+        if not connection or GMAIL_READ_SCOPE not in connection.granted_scopes:
+            raise ProviderError('gmail_disconnected')
+        return connection
 
     def messages(self, query, page=''):
         return self.request('messages', q=query, maxResults=5, includeSpamTrash='false', **({'pageToken': page} if page else {}))
