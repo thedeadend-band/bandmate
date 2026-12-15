@@ -65,7 +65,7 @@ def configure(providers=False):
         pricing = json.loads(model_config.read_text(encoding='utf-8')) if model_config.is_file() else {}
         settings.BOOKING_OPENAI_MODELS = tuple(pricing)
         settings.BOOKING_AI_PRICING = pricing
-    settings.BOOKING_SEND_DAILY_LIMIT = 0
+    settings.BOOKING_SEND_ENABLED = False
     import django
     django.setup()
 

@@ -21,7 +21,7 @@
   {% if campaigns %}
     <div class="feature-table-scroll">
       <table class="feature-table" aria-label="Email campaigns">
-        <thead><tr><th>Campaign</th><th>Created</th><th>Locations</th><th>Gmail drafts created</th><th>Sent</th></tr></thead>
+        <thead><tr><th>Campaign</th><th>Created</th><th>Locations</th><th>Gmail drafts</th><th>Sent</th></tr></thead>
         <tbody>{% for campaign in campaigns %}
           <tr><td><a href="{% url 'booking:campaign' campaign.pk %}">{{ campaign.name }}</a></td>
             <td>{% local_timestamp campaign.created_at %}</td><td>{{ campaign.total }}</td>

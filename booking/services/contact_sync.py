@@ -8,9 +8,11 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
-from booking.models import BookingContact, BookingContactActivity, BookingContactSync, BookingGmailConnection
+from booking.models import (BookingContact, BookingContactActivity, BookingContactSync, BookingDraft,
+    BookingGmailConnection, BookingGmailDraft, BookingOutreachMessage)
 from booking.permissions import can_manage_connections
 from calendar_integrations.services.google import ProviderError
+from player.group_permissions import audit
 from .connections import GMAIL_READ_SCOPE
 from .contact_activity import email_key
 from .gmail import GmailReadClient
@@ -18,6 +20,7 @@ from .records import lock_band, SuppressionIndex
 
 INTERVAL = timedelta(minutes=10)
 HEADERS = ('From', 'To', 'Cc', 'Bcc')
+DRAFT_HEADERS = ('X-BandMate-Draft', 'Message-ID', 'In-Reply-To', 'References')
 
 
 class ContactReader(GmailReadClient):
@@ -73,10 +76,57 @@ def query_for(batch, since):
     return query
 
 
-def save_page(client, cp, batch, started, latest, unread, next_page):
+def pending_exports(client):
+    return BookingGmailDraft.objects.filter(group=client.group, mailbox=client.sync.connection.mailbox,
+        sent_at__isnull=True, draft__group=client.group, draft__campaign__group=client.group,
+        draft__campaign__delivery='draft', draft__status__in=('gmail_saved', 'gmail_uncertain'))
+
+
+def match_manual_send(client, message_id, data, batch):
+    """Called under the band lock. Gmail replaces draft IDs on send, and may rewrite headers."""
+    labels = set(data.get('labelIds', []))
+    if ('SENT' not in labels or labels.intersection({'DRAFT', 'SPAM', 'TRASH'})
+            or not message_id or len(message_id) > 100):
+        return
+    headers = {h['name'].lower(): h['value'].strip() for h in data['payload'].get('headers', [])}
+    mailbox = client.sync.connection.mailbox
+    sender = getaddresses([headers.get('from', '')])
+    recipients = getaddresses([headers.get('to', '')])
+    if len(sender) != 1 or sender[0][1].lower() != mailbox or len(recipients) != 1:
+        return
+    recipient = recipients[0][1].lower()
+    if email_key(recipient) not in batch:
+        return
+    sent_at = datetime.fromtimestamp(int(data['internalDate']) / 1000, dt_timezone.utc)
+    candidates = pending_exports(client).filter(draft__to__iexact=recipient, job__created_at__lte=sent_at)
+    marker = headers.get('x-bandmate-draft', '')
+    original = re.fullmatch(r'<([0-9a-f]{32})@bandmate\.invalid>', headers.get('message-id', ''))
+    if marker or original:
+        if marker and (not re.fullmatch('[0-9a-f]{32}', marker) or (original and original[1] != marker)):
+            return
+        candidates = candidates.filter(job__idempotency_key=marker or original[1])
+    elif data.get('threadId') and not (headers.get('in-reply-to') or headers.get('references')):
+        candidates = candidates.filter(gmail_thread_id=data['threadId'])
+    else:
+        return
+    matches = list(candidates[:2])
+    if len(matches) != 1:
+        return
+    if (BookingGmailDraft.objects.filter(group=client.group, mailbox=mailbox, sent_message_id=message_id).exists()
+            or BookingOutreachMessage.objects.filter(group=client.group, mailbox=mailbox, gmail_message_id=message_id).exists()):
+        return
+    export = matches[0]
+    BookingGmailDraft.objects.filter(pk=export.pk).update(sent_message_id=message_id, sent_at=sent_at)
+    BookingDraft.objects.filter(pk=export.draft_id).update(status='sent')
+    audit(client.group, client.sync.approved_by, 'booking.gmail.manual_send_matched', export.draft_id)
+
+
+def save_page(client, cp, batch, started, latest, unread, next_page, sent):
     with transaction.atomic():
         lock_band(client.group)
         client.check()
+        for message_id, data in sent:
+            match_manual_send(client, message_id, data, batch)
         if next_page:
             cp.update(keys=list(batch), latest=latest, unread=list(unread), page=next_page)
         else:
@@ -115,6 +165,9 @@ def refresh(sync):
 
     # Limit each worker turn. An incomplete page never clears a previous unread flag.
     remaining = 12
+    tracking = pending_exports(client).exists()
+    headers = HEADERS + DRAFT_HEADERS if tracking else HEADERS
+    fields = 'internalDate,labelIds,payload(headers)' + (',threadId' if tracking else '')
     for _ in range(4):
         if not pending or not remaining:
             break
@@ -130,18 +183,21 @@ def refresh(sync):
             params['pageToken'] = cp['page']
         page = client.request('messages', **params)
         latest, unread = cp.get('latest', {}), set(cp.get('unread', []))
+        sent = []
         for item in page.get('messages', []):
             remaining -= 1
             try:
                 data = client.request('messages/' + quote(item['id'], safe=''), format='metadata',
-                    metadataHeaders=HEADERS, fields='internalDate,labelIds,payload(headers)')
+                    metadataHeaders=headers, fields=fields)
             except ProviderError as exc:
                 if exc.status == 404:
                     continue  # Deleted between list and get.
                 raise
             collect(data, batch, latest, unread)
+            if tracking and 'SENT' in data.get('labelIds', []):
+                sent.append((item['id'], data))
         token = page.get('nextPageToken')
-        cp = save_page(client, cp, batch, started, latest, unread, token)
+        cp = save_page(client, cp, batch, started, latest, unread, token, sent)
         if not token:
             pending = [key for key in pending if key not in batch]
 

@@ -7,7 +7,7 @@ Development validation uses mocked providers and disposable databases only.
 
 ## Email campaigns
 
-After migration `0029_email_campaigns`, open **Booking → Outreach → Start email
+After migration `0030_gmail_sending_and_draft_tracking`, open **Booking → Outreach → Start email
 campaign**. A site admin must first authorize the band mailbox under **Settings →
 Gmail**. Choose **Authorize Gmail drafts and reviewed sending** for both delivery
 options. Existing send-only grants continue to support reviewed sends.
@@ -28,11 +28,38 @@ options. Existing send-only grants continue to support reviewed sends.
    from Outreach to review a subset or check progress.
 4. The regular Booking worker creates each approved draft in the connected
    mailbox using [Gmail drafts.create](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/create)
-   or queues each approved send for delivery. Drafts never count toward the send
-   limit or update contact dates. Finish editing or sending exported drafts in
+   or delivers each approved email. Creating a draft does not update contact
+   dates or start the recipient cooldown. Finish editing or sending exported drafts in
    Gmail. BandMate keeps the original copy and the draft ID. Contact sync can
    pick up subsequent Gmail sends. If creation is unconfirmed, check Gmail
    Drafts before trying again. BandMate does not replay the request.
+
+## Daily delivery and draft tracking
+
+In **Settings → Gmail**, a site admin can set the **Daily email limit** for
+the current band. The default is 100 messages per rolling 24 hours. Saving
+the limit leaves the connection intact. The former server environment variable
+no longer controls approvals.
+
+The Booking worker checks capacity before submitting mail. Confirmed sends,
+in-flight and uncertain transmissions, and tracked manual sends from Gmail
+share the band's allowance. A queued message counts when transmission starts.
+An approved campaign continues automatically as earlier sends leave the window.
+The campaign page shows the next check in local time. Select **Queued** to
+cancel a message before transmission. If the quota delays a campaign message,
+the worker has 24 hours from its scheduled retry to resume processing. It still
+rechecks authorization, recipients, message content, distance and opt-outs.
+
+Enable **Settings → Gmail → Enable contact sync** to match campaign drafts
+sent directly in Gmail. A matched send updates the campaign and counts against
+available capacity after sync. BandMate cannot throttle Gmail itself. Ordinary
+mail sent outside BandMate also uses Google's allowance.
+
+For an unsent campaign, open the campaign and expand **Delete campaign**.
+Confirm to delete the local copies and stop tracking. Gmail drafts remain in
+the mailbox. Check Gmail before deleting, because sync can lag or miss a match.
+An approved send, detected manual send, active job or uncertain export prevents
+deletion.
 
 ## Templates and drafts
 
@@ -107,11 +134,11 @@ generation, actor, RFC Message-ID and expiry (24 hours). The draft is locked and
 the immutable proof is protected from accidental record deletion. It can be
 cancelled while still approved, before the worker marks transmission started.
 
-`BOOKING_SEND_DAILY_LIMIT` defaults to 10 approvals per band per rolling 24 hours;
-zero also blocks queued sends at preflight. Every recipient, including Cc/Bcc, may
-have only one new approval in a rolling 24 hours. Failed/cancelled approvals still
-count, avoiding easy retry loops. The limit is an application bound, not a promise
-about Google quotas. Campaigns use these same limits. Follow-ups require separate review.
+The daily limit applies to delivery. Each recipient, including
+Cc and Bcc, can have one approval from that band per rolling 24 hours across
+campaigns and individual messages. Failed or cancelled approvals still count
+for that recipient. Gmail's own sending limits still apply. Follow-ups require
+separate review.
 
 The dedicated Booking worker rechecks actor/membership/feature, exact mailbox and
 credential generation, read/send scopes, lease, approval expiry, content and all

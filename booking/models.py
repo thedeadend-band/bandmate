@@ -17,6 +17,7 @@ class BookingSettings(models.Model):
     enabled = models.BooleanField(default=False)
     band_website = models.URLField(max_length=1000, blank=True)
     epk_url = models.URLField(max_length=1000, blank=True)
+    gmail_daily_send_limit = models.PositiveIntegerField(default=100, validators=[MinValueValidator(1)])
     search_center = models.CharField(max_length=200, blank=True)
     radius_miles = models.PositiveIntegerField(
         default=100, validators=[MinValueValidator(1), MaxValueValidator(10000)])
@@ -698,14 +699,21 @@ class BookingDraft(BandRecord):
 
 
 class BookingGmailDraft(models.Model):
-    """One authorized export. Never treated as an approved send or a contact event."""
+    """One export, optionally matched to a later manual send by Gmail metadata sync."""
     group = models.ForeignKey('player.Group', on_delete=models.PROTECT)
     draft = models.OneToOneField(BookingDraft, on_delete=models.PROTECT, related_name='gmail_export')
     job = models.OneToOneField(BookingJob, on_delete=models.PROTECT)
     mailbox = models.EmailField()
     content_hash = models.CharField(max_length=64)
     gmail_id = models.CharField(max_length=200, blank=True)
+    gmail_thread_id = models.CharField(max_length=100, blank=True)
+    sent_message_id = models.CharField(max_length=100, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
     expires_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['group', 'mailbox', 'sent_message_id'],
+            condition=~models.Q(sent_message_id=''), name='booking_unique_manual_send')]
 
 
 class BookingOutreachMessage(models.Model):

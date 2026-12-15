@@ -11,14 +11,14 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 from player.group_permissions import audit
 from calendar_integrations.services.google import ProviderError
 from booking.permissions import require_booking
 from booking.models import (BookingMembershipRole, BookingEmailTemplate, BookingTemplateVersion, BookingDraft,
     BookingOutreachMessage, BookingJob, BookingGmailConnection, BookingMailRead, BookingOpportunity, BookingSettings,
-    BookingContact, BookingContactLocation)
+    BookingContact, BookingContactLocation, BookingGmailDraft)
 from booking.outreach_forms import PATTERN, validate_template
 from .geography import home_distance, record_distance
 from .email_html import clean_body, plain_text
@@ -196,6 +196,8 @@ def compose(group, actor, opportunity, data, parent=None):
 
 
 def connection(group, *, sending=True):
+    if sending and not settings.BOOKING_SEND_ENABLED:
+        raise ValidationError('Sending is disabled on this server.')
     row = BookingGmailConnection.objects.filter(group=group, is_connected=True).first()
     if not row or not row.mailbox or GMAIL_READ_SCOPE not in row.granted_scopes or (sending and not can_send_gmail(row)):
         raise ValidationError('Connect this band’s Gmail account with the required read/send permission.')
@@ -220,7 +222,7 @@ def snapshot(draft, mailbox):
     return data
 
 
-def raw_message(data, message_id):
+def raw_message(data, message_id, *, draft_marker=None):
     message = EmailMessage(policy=SMTP)
     for field, key in [('From', 'from'), ('To', 'to'), ('Subject', 'subject')]:
         message[field] = data[key]
@@ -228,6 +230,8 @@ def raw_message(data, message_id):
         if data[name]:
             message[name] = ', '.join(data[name])
     message['Message-ID'] = message_id
+    if draft_marker:
+        message['X-BandMate-Draft'] = draft_marker
     message['Date'] = format_datetime(timezone.now())
     if data['in_reply_to']:
         message['In-Reply-To'] = data['in_reply_to']
@@ -238,10 +242,42 @@ def raw_message(data, message_id):
     return base64.urlsafe_b64encode(message.as_bytes()).decode()
 
 
-@transaction.atomic
+def send_window(group, now=None):
+    """Count actual sends plus unresolved attempts that could already have reached Gmail."""
+    now = now or timezone.now()
+    cutoff = now - timedelta(days=1)
+    limit = BookingSettings.objects.values_list('gmail_daily_send_limit', flat=True).get(group=group)
+    messages = BookingOutreachMessage.objects.filter(group=group)
+    times = list(messages.filter(status='sent', sent_at__gt=cutoff).values_list('sent_at', flat=True))
+    times.extend(messages.filter(status__in=['sending', 'uncertain'], started_at__gt=cutoff)
+                 .values_list('started_at', flat=True))
+    times.extend(BookingGmailDraft.objects.filter(group=group, sent_at__gt=cutoff).values_list('sent_at', flat=True))
+    # The limit may have been lowered below the number already sent.
+    next_slot = sorted(times)[-limit] + timedelta(days=1) if len(times) >= limit else None
+    return {'limit': limit, 'used': len(times), 'remaining': max(0, limit - len(times)), 'next_slot': next_slot}
+
+
 def approve_send(group, actor, draft_id, revision, approval_hash, key, generation):
+    return approve_sends(group, actor, [(draft_id, revision, approval_hash, key)], generation)[0]
+
+
+@transaction.atomic
+def approve_sends(group, actor, approvals, generation):
     lock_band(group)
     require_booking(actor, group, MANAGERS)
+    # Check addresses once under the band lock, including copies and earlier approvals in this batch.
+    cutoff = timezone.now() - timedelta(days=1)
+    recent = BookingOutreachMessage.objects.filter(
+        Q(created_at__gte=cutoff) | Q(sent_at__gte=cutoff) | Q(status__in=['approved', 'sending']),
+        group=group).values_list(
+        'snapshot__to', 'snapshot__cc', 'snapshot__bcc')
+    used = {address.lower() for to, cc, bcc in recent.iterator() for address in (to, *cc, *bcc)}
+    used.update(BookingGmailDraft.objects.filter(group=group, sent_at__gte=cutoff).values_list('draft__to', flat=True))
+    return [_approve_send(group, actor, draft_id, revision, approval_hash, key, generation, used)
+            for draft_id, revision, approval_hash, key in approvals]
+
+
+def _approve_send(group, actor, draft_id, revision, approval_hash, key, generation, used):
     draft = BookingDraft.objects.get(group=group, pk=draft_id)
     if draft.campaign_id and draft.campaign.delivery != 'send':
         raise ValidationError('This campaign can only create Gmail drafts.')
@@ -252,6 +288,8 @@ def approve_send(group, actor, draft_id, revision, approval_hash, key, generatio
         raise ValidationError('This draft already has a send approval. Open its delivery status.')
     if draft.status != 'draft' or draft.revision != revision:
         raise ValidationError('The draft changed; preview it again before sending.')
+    if not draft.campaign_id and not send_window(group)['remaining']:
+        raise ValidationError('This band has reached its daily email limit. Try again when space opens up.')
     eligible(draft, sending=True)
     account = connection(group)
     if account.generation != generation:
@@ -260,14 +298,10 @@ def approve_send(group, actor, draft_id, revision, approval_hash, key, generatio
     if fingerprint(data) != approval_hash:
         raise ValidationError('The preview changed; review the complete message again.')
     now = timezone.now()
-    recent = BookingOutreachMessage.objects.filter(group=group, created_at__gte=now-timedelta(days=1))
-    if recent.count() >= settings.BOOKING_SEND_DAILY_LIMIT:
-        raise ValidationError('The band’s daily send approval limit has been reached.')
     recipients = {address.lower() for address in [data['to'], *data['cc'], *data['bcc']]}
-    for previous in recent:
-        prior = previous.snapshot
-        if any(address.lower() in recipients for address in [prior['to'], *prior['cc'], *prior['bcc']]):
-            raise ValidationError('A message to one of these recipients was approved in the last 24 hours. Review delivery history first.')
+    if recipients & used:
+        raise ValidationError('A message to one of these recipients was approved in the last 24 hours. Review delivery history first.')
+    used.update(recipients)
     job = BookingJob.objects.create(group=group, actor=actor, kind='gmail_send', idempotency_key=key,
         credential_generation=account.generation, run_after=now)
     message_id = '<' + key.hex + '@bandmate.invalid>'

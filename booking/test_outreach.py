@@ -33,7 +33,7 @@ from .services.imports import purge_messages
 from .services.records import digest
 
 
-@override_settings(BOOKING_SEND_DAILY_LIMIT=10, BOOKING_OPENAI_MODELS=('test-model',),
+@override_settings(BOOKING_OPENAI_MODELS=('test-model',),
     BOOKING_AI_PRICING={'test-model': {'input': '1', 'output': '2', 'version': 'test'}})
 class OutreachTests(TestCase):
     @classmethod
@@ -126,6 +126,162 @@ class OutreachTests(TestCase):
         self.assertTemplateUsed(page, 'booking/campaign_review.html')
         return response.url.split('?')[0], {'action': 'approve', 'token': page.context['token'],
             'confirm': data['action'] + '_exact_campaign'}
+
+    def test_gmail_daily_limit_is_admin_only_per_band_and_independent_of_oauth(self):
+        url = reverse('admin_home')
+        self.assertContains(self.client.get(url), 'name="gmail_daily_send_limit" value="100"')
+        data = {'action': 'gmail_sending', 'gmail_daily_send_limit': 7}
+        self.login(self.editor)
+        self.assertIn(self.client.post(url, data).status_code, (302, 403, 404))
+        self.assertEqual(BookingSettings.objects.get(group=self.a).gmail_daily_send_limit, 100)
+        self.login()
+        self.client.post(url, {**data, 'gmail_daily_send_limit': 0})
+        self.assertEqual(BookingSettings.objects.get(group=self.a).gmail_daily_send_limit, 100)
+        self.assertRedirects(self.client.post(url, data), url + '#gmail-settings', fetch_redirect_response=False)
+        self.assertEqual(BookingSettings.objects.get(group=self.a).gmail_daily_send_limit, 7)
+        self.assertEqual(BookingSettings.objects.get(group=self.b).gmail_daily_send_limit, 100)
+        account = BookingGmailConnection.objects.get(group=self.a)
+        self.assertTrue(account.is_connected)
+        self.assertEqual(account.generation, 1)
+
+    def test_campaign_continues_across_rolling_days_and_honors_individual_sends(self):
+        BookingSettings.objects.filter(group=self.a).update(gmail_daily_send_limit=1)
+        first = self.sent()
+        data = self.campaign_data(self.campaign_location(), self.campaign_location('River Fest', 'river@example.com'))
+        url, approval = self.campaign_preview(data)
+        self.assertEqual(self.client.post(url, approval).status_code, 302)
+        with patch('booking.services.mail_delivery.http_json', side_effect=self.http) as http:
+            process_batch()
+            http.assert_not_called()
+            self.assertEqual(BookingJob.objects.filter(status='pending', error_code='daily_send_limit').count(), 2)
+            self.assertContains(self.client.get(url), 'Next check')
+            self.assertNotContains(self.client.get(url), 'Delete campaign')
+            self.client.post(url, {'action': 'delete', 'confirm': 'delete_draft_campaign'})
+            self.assertTrue(BookingCampaign.objects.exists())
+            for day in (1, 2):
+                with patch('django.utils.timezone.now', return_value=first.sent_at + timedelta(days=day, minutes=day)):
+                    process_batch()
+                    process_batch()
+                    self.assertEqual(BookingOutreachMessage.objects.filter(status='sent').count(), day+1)
+            self.assertEqual(sum(c.args[0].endswith('/messages/send') for c in http.call_args_list), 2)
+
+    def test_campaign_limit_changes_and_uncertain_send_use_capacity(self):
+        locations = [self.campaign_location(), self.campaign_location('River Fest', 'river@example.com')]
+        url, approval = self.campaign_preview(self.campaign_data(*locations))
+        self.client.post(url, approval)
+        BookingSettings.objects.filter(group=self.a).update(gmail_daily_send_limit=1)
+        def lost(endpoint, **kwargs):
+            if endpoint.endswith('/messages/send'):
+                raise ProviderError('transport')
+            return self.http(endpoint, **kwargs)
+        with patch('booking.services.mail_delivery.http_json', side_effect=lost):
+            process_batch()
+        self.assertEqual(BookingOutreachMessage.objects.filter(status='uncertain').count(), 1)
+        self.assertEqual(BookingJob.objects.filter(error_code='daily_send_limit').count(), 1)
+        self.client.post(reverse('admin_home'), {'action': 'gmail_sending', 'gmail_daily_send_limit': 2})
+        with patch('booking.services.mail_delivery.http_json', side_effect=self.http):
+            process_batch()
+        self.assertEqual(BookingOutreachMessage.objects.filter(status='sent').count(), 1)
+
+    def exported_campaign(self):
+        account = BookingGmailConnection.objects.get(group=self.a)
+        account.granted_scopes = [GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE]
+        account.save()
+        data = self.campaign_data(BookingLocation.objects.get(group=self.a), action='draft')
+        url, approval = self.campaign_preview(data)
+        self.client.post(url, approval)
+        self.assertNotContains(self.client.get(url), 'Delete campaign')
+        def gmail(endpoint, **kwargs):
+            if endpoint.endswith('/drafts'):
+                return {'id': 'gmail-draft-id', 'message': {'threadId': 'draft-thread'}}
+            return self.http(endpoint, **kwargs)
+        with patch('booking.services.mail_delivery.http_json', side_effect=gmail):
+            process_batch()
+        return url, BookingDraft.objects.get().gmail_export
+
+    def test_delete_draft_only_campaign_does_not_delete_gmail_or_contacts(self):
+        url, export = self.exported_campaign()
+        self.assertContains(self.client.get(url), 'Delete campaign')
+        self.client.post(url, {'action': 'delete'})
+        self.assertTrue(BookingCampaign.objects.exists())
+        self.login(group=self.b)
+        deletion = {'action': 'delete', 'confirm': 'delete_draft_campaign'}
+        self.assertEqual(self.client.post(url, deletion).status_code, 404)
+        self.login()
+        with patch('booking.services.mail_delivery.http_json') as http:
+            self.assertEqual(self.client.post(url, deletion).status_code, 302)
+            http.assert_not_called()
+        self.assertFalse(BookingCampaign.objects.exists())
+        self.assertFalse(BookingDraft.objects.filter(pk=export.draft_id).exists())
+        self.assertTrue(BookingContact.objects.filter(group=self.a).exists())
+
+    def test_manual_draft_match_needs_sent_metadata_and_counts_once(self):
+        from .models import BookingContactSync
+        from .services.outreach import send_window
+        url, export = self.exported_campaign()
+        account = BookingGmailConnection.objects.get(group=self.a)
+        self.client.post(reverse('booking:gmail_contact_sync'), {'generation': account.generation, 'sync': 'enable'})
+        stamp = timezone.now().replace(microsecond=0) + timedelta(seconds=1)
+        marker = export.job.idempotency_key.hex
+        headers = {'From': account.mailbox, 'To': export.draft.to, 'X-BandMate-Draft': marker}
+        rows = {}
+        def read(endpoint, **kwargs):
+            if endpoint.endswith('/token'):
+                return {'access_token': 'token'}
+            if endpoint.endswith('/profile'):
+                return {'emailAddress': account.mailbox, 'historyId': str(len(rows))}
+            if '/messages?' in endpoint:
+                return {'messages': [{'id': key} for key in rows]}
+            key = urlparse(endpoint).path.split('/')[-1]
+            labels, metadata = rows[key]
+            return {'labelIds': labels, 'internalDate': str(int(stamp.timestamp()*1000)),
+                'payload': {'headers': [{'name': k, 'value': v} for k, v in metadata.items()]}}
+        def sync():
+            BookingContactSync.objects.update(next_run_at=timezone.now())
+            with patch('booking.services.gmail.http_json', side_effect=read):
+                process_batch()
+            self.assertEqual(BookingContactSync.objects.get().error_code, '')
+            export.refresh_from_db()
+        rows.update({'draft': (['DRAFT'], headers), 'incoming': (['INBOX'], headers),
+            'unrelated': (['SENT'], {**headers, 'X-BandMate-Draft': uuid.uuid4().hex})})
+        sync()
+        self.assertIsNone(export.sent_at)
+        rows['sent-manually'] = (['SENT'], headers)
+        sync()
+        self.assertEqual(export.sent_message_id, 'sent-manually')
+        self.assertEqual(export.sent_at, stamp)
+        self.assertEqual(BookingContactActivity.objects.get().gmail_at, stamp)
+        self.assertEqual(send_window(self.a)['used'], 1)
+        self.assertContains(self.client.get(url), 'Sent from Gmail')
+        self.assertNotContains(self.client.get(url), 'Delete campaign')
+        self.client.post(url, {'action': 'delete', 'confirm': 'delete_draft_campaign'})
+        self.assertTrue(BookingCampaign.objects.exists())
+        self.assertFalse(BookingOutreachMessage.objects.exists())
+        with self.assertRaisesMessage(ValidationError, 'last 24 hours'):
+            self.approved()
+
+    def test_manual_send_with_rewritten_identifiers_needs_a_matching_non_reply_thread(self):
+        from .models import BookingContactSync
+        from .services.contact_sync import ContactReader, match_manual_send
+        from .services.contact_activity import email_key
+        _, export = self.exported_campaign()
+        account = BookingGmailConnection.objects.get(group=self.a)
+        sync = BookingContactSync.objects.create(connection=account, generation=account.generation, approved_by=self.manager)
+        reader = ContactReader(sync)
+        recipient = export.draft.to
+        batch = {email_key(recipient): recipient}
+        headers = [{'name': 'From', 'value': account.mailbox}, {'name': 'To', 'value': recipient},
+                   {'name': 'Message-ID', 'value': '<rewritten@example.com>'}]
+        data = {'internalDate': int((timezone.now().timestamp()+1)*1000), 'labelIds': ['SENT'],
+                'threadId': 'draft-thread', 'payload': {'headers': headers}}
+        match_manual_send(reader, 'wrong', {**data, 'threadId': 'different'}, batch)
+        match_manual_send(reader, 'reply', {**data, 'payload': {'headers': headers + [
+            {'name': 'In-Reply-To', 'value': '<earlier@example.com>'}]}}, batch)
+        export.refresh_from_db()
+        self.assertIsNone(export.sent_at)
+        match_manual_send(reader, 'actual', data, batch)
+        export.refresh_from_db()
+        self.assertEqual(export.sent_message_id, 'actual')
 
     def test_campaign_filters_scope_and_eligibility(self):
         from datetime import datetime, timezone as tz
@@ -236,6 +392,7 @@ class OutreachTests(TestCase):
         raw = http.call_args.kwargs['body']['message']['raw']
         email = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(raw))
         self.assertEqual(email['To'], draft.to)
+        self.assertEqual(email['X-BandMate-Draft'], draft.gmail_export.job.idempotency_key.hex)
         self.assertIn('<strong>Booker</strong>', email.get_body('html').get_content())
         self.assertEqual(draft.gmail_export.gmail_id, 'gmail-draft-id')
         self.assertContains(self.client.get(url), 'Created in Gmail')
@@ -272,14 +429,25 @@ class OutreachTests(TestCase):
         self.assertEqual(BookingJob.objects.get().error_code, 'gmail_authorization_changed')
         self.assertEqual(BookingDraft.objects.get().status, 'gmail_failed')
 
-    @override_settings(BOOKING_SEND_DAILY_LIMIT=1)
+    @override_settings(BOOKING_JOB_BATCH_SIZE=20)
+    def test_campaign_and_individual_sends_share_default_allowance(self):
+        locations = [self.campaign_location(f'Stage {i}', f'booking{i}@example.com') for i in range(12)]
+        self.assertNotContains(self.client.get(reverse('booking:drafts')), 'send approvals per 24 hours')
+        url, approval = self.campaign_preview(self.campaign_data(*locations))
+        self.assertEqual(self.client.post(url, approval).status_code, 302)
+        self.approved()
+        self.assertEqual(BookingJob.objects.filter(kind='gmail_send').count(), 13)
+        with patch('booking.services.mail_delivery.http_json', side_effect=self.http):
+            process_batch()
+        self.assertEqual(BookingOutreachMessage.objects.filter(status='sent').count(), 13)
+
     def test_campaign_subset_and_compose_grant_send(self):
         BookingGmailConnection.objects.filter(group=self.a).update(granted_scopes=[GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE])
         loc = BookingLocation.objects.get(group=self.a)
         data = self.campaign_data(loc, self.campaign_location())
         response = self.client.post(reverse('booking:campaign_new'), data)
         url = response.url.split('?')[0]
-        self.assertContains(self.client.get(response.url), 'daily send limit is 1')
+        self.assertEqual(len(self.client.get(response.url).context['items']), 2)
         chosen = BookingDraft.objects.get(location=loc)
         preview = self.client.post(url, {'action': 'review', 'drafts': [chosen.pk]})
         self.assertEqual(len(preview.context['items']), 1)
@@ -660,11 +828,20 @@ class OutreachTests(TestCase):
         with patch('booking.services.mail_delivery.http_json', side_effect=response): process_batch()
         message.refresh_from_db(); self.assertEqual(message.status, 'sent')
 
-    def test_band_and_recipient_rate_limits(self):
+    def test_recipient_cooldown_includes_copies_and_expires(self):
+        first = self.draft()
+        first.cc = ['Copy@example.com']
+        first.bcc = ['Hidden@example.com']
+        first.save()
+        message = self.approved(first)
+        for address in (first.to, 'copy@example.com', 'hidden@example.com'):
+            again = self.draft()
+            again.to = address
+            again.save()
+            with self.assertRaisesMessage(ValidationError, 'last 24 hours'):
+                self.approved(again)
+        BookingOutreachMessage.objects.filter(pk=message.pk).update(status='cancelled', created_at=timezone.now()-timedelta(hours=25))
         self.approved()
-        with self.assertRaises(ValidationError): self.approved()
-        with override_settings(BOOKING_SEND_DAILY_LIMIT=0):
-            with self.assertRaises(ValidationError): self.approved(self.draft(self.b))
 
     def test_cross_band_staff_viewer_and_locked_edit_boundaries(self):
         message = self.approved()
@@ -939,9 +1116,11 @@ class OutreachTests(TestCase):
         process_operation(operation, client=client)
         client.write.assert_not_called(); operation.refresh_from_db(); self.assertEqual(operation.status, 'failed')
 
-    def test_operator_disable_blocks_previously_approved_sends(self):
+    def test_local_test_profile_blocks_new_and_previously_approved_sends(self):
         self.approved()
-        with override_settings(BOOKING_SEND_DAILY_LIMIT=0), patch('booking.services.mail_delivery.http_json') as http:
+        with override_settings(BOOKING_SEND_ENABLED=False), patch('booking.services.mail_delivery.http_json') as http:
+            with self.assertRaisesMessage(ValidationError, 'Sending is disabled'):
+                self.approved(self.draft(self.b))
             process_batch()
         http.assert_not_called()
         self.assertEqual(BookingOutreachMessage.objects.get().error_code, 'sending_disabled')

@@ -19,7 +19,7 @@ from booking.models import (BookingJob, BookingOutreachMessage, BookingMailRead,
 from .connections import authorized, gmail_refresh_parameters, GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE, can_send_gmail
 from .records import lock_band, digest
 from .contact_activity import record_outreach
-from .outreach import eligible, fingerprint, OutreachDistanceError
+from .outreach import eligible, fingerprint, OutreachDistanceError, send_window
 
 
 class GmailDelivery:
@@ -66,11 +66,16 @@ class GmailDelivery:
 
 def send_gate(client, message):
     client.check(send=True)
-    if settings.BOOKING_SEND_DAILY_LIMIT <= 0:
+    if not settings.BOOKING_SEND_ENABLED:
         raise ProviderError('sending_disabled')
-    if message.expires_at <= timezone.now():
-        raise ProviderError('send_approval_expired')
     draft = BookingDraft.objects.get(group=message.group, pk=message.draft_id)
+    expires = message.expires_at
+    if draft.campaign_id and client.job.error_code == 'daily_send_limit':
+        # A campaign approval includes automatic continuation. Keep the original
+        # signed approval intact and allow 24 hours after the quota delay ends.
+        expires = max(expires, client.job.run_after + timedelta(days=1))
+    if expires <= timezone.now():
+        raise ProviderError('send_approval_expired')
     eligible(draft, sending=True)
     from .outreach import snapshot
     if fingerprint(message.snapshot) != message.content_hash or snapshot(draft, message.mailbox) != message.snapshot:
@@ -104,6 +109,19 @@ def confirmed(message, result, actor):
         audit(message.group, actor, 'booking.email.sent', message.pk)
 
 
+def defer_if_full(job, message):
+    """Under the band lock, postpone only before transmission has started."""
+    now = timezone.now()
+    next_slot = send_window(job.group, now)['next_slot']
+    if not next_slot:
+        return False
+    if not message.draft.campaign_id:
+        next_slot = min(next_slot, message.expires_at)
+    BookingJob.objects.filter(pk=job.pk, status='processing', attempts=job.attempts).update(
+        status='pending', run_after=next_slot, lease_until=None, error_code='daily_send_limit')
+    return True
+
+
 def send_once(job, message, client):
     message.refresh_from_db()
     if message.status == 'sent':
@@ -113,11 +131,22 @@ def send_once(job, message, client):
         raise ProviderError('send_needs_reconciliation')
     if message.status != 'approved':
         raise ProviderError('send_not_approved')
-    send_gate(client, message)
+    with transaction.atomic():
+        lock_band(job.group)
+        send_gate(client, message)
+        if defer_if_full(job, message):
+            return
     client.verify_mailbox()
     with transaction.atomic():
         lock_band(job.group)
         send_gate(client, message)
+        # Other jobs or a Gmail sync may have used the last slot during the network request.
+        if defer_if_full(job, message):
+            return
+        recipients = [message.snapshot['to'], *message.snapshot['cc'], *message.snapshot['bcc']]
+        if BookingGmailDraft.objects.filter(group=job.group, draft__to__in=recipients,
+                sent_at__gt=timezone.now()-timedelta(days=1)).exists():
+            raise ProviderError('recipient_sent_from_gmail')
         if not BookingOutreachMessage.objects.filter(pk=message.pk, status='approved').update(status='sending', started_at=timezone.now()):
             raise ProviderError('send_already_started')
     # A crash from this point onward is uncertain. The immutable RFC Message-ID
@@ -222,7 +251,8 @@ def create_draft_once(job, export, client):
         data = snapshot(draft, export.mailbox)
         if fingerprint(data) != export.content_hash:
             raise ProviderError('approved_content_changed')
-        raw = raw_message(data, '<' + job.idempotency_key.hex + '@bandmate.invalid>')
+        raw = raw_message(data, '<' + job.idempotency_key.hex + '@bandmate.invalid>',
+            draft_marker=job.idempotency_key.hex)
         # Gmail has no idempotency key. A lost response must not produce a second copy.
         draft.status = 'gmail_creating'
         draft.save(update_fields=['status', 'updated_at'])
@@ -232,7 +262,9 @@ def create_draft_once(job, export, client):
         raise ProviderError('draft_confirmation_invalid')
     with transaction.atomic():
         lock_band(job.group)
-        BookingGmailDraft.objects.filter(pk=export.pk).update(gmail_id=remote_id)
+        thread = (result.get('message') or {}).get('threadId', '')
+        BookingGmailDraft.objects.filter(pk=export.pk).update(gmail_id=remote_id,
+            gmail_thread_id=thread if isinstance(thread, str) and len(thread) <= 100 else '')
         BookingDraft.objects.filter(pk=draft.pk).update(status='gmail_saved')
         audit(job.group, job.actor, 'booking.gmail.draft_created', draft.pk)
 

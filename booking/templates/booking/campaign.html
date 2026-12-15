@@ -1,5 +1,5 @@
 {% extends "player/base.html" %}
-{% load static %}
+{% load static player_tags %}
 {% block title %}{{ campaign.name }} · Outreach{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{% static 'booking/campaign.css' %}">{% endblock %}
 {% block content %}
@@ -12,8 +12,13 @@
     <div class="campaign-heading"><h2>{{ campaign.get_delivery_display }}</h2><a href="{% url 'booking:campaign' campaign.pk %}">Refresh status</a></div>
     {% if campaign.delivery == 'draft' %}
       <p>After approval, each message is saved separately in Gmail’s Drafts folder. Edit or send it there. BandMate shows the original copy.</p>
+      {% if account.contact_sync %}
+        <p class="campaign-note">Contact sync checks Sent for matching drafts. Gmail edits can prevent a match. {% if account.contact_sync.synced_at %}Last synced {% local_timestamp account.contact_sync.synced_at %}.{% endif %}</p>
+      {% else %}
+        <p class="campaign-note">Enable contact sync in Settings → Gmail to track drafts sent manually from Gmail.</p>
+      {% endif %}
     {% else %}
-      <p>Only approved messages enter the Gmail send queue. Select any remaining emails to review them together.</p>
+      <p>Approved emails send automatically as space opens up. Select any remaining emails to review them together.</p>
     {% endif %}
     <form method="post" action="{% url 'booking:campaign' campaign.pk %}" id="campaign-status">
       {% csrf_token %}
@@ -30,11 +35,13 @@
               <td>{{ draft.location.name }}</td><td>{{ draft.to }}</td>
               <td><a href="{% url 'booking:draft' draft.pk %}">{{ draft.subject }}</a></td>
               <td>
-                {% if draft.outreach %}<a href="{% url 'booking:message' draft.outreach.pk %}">{{ draft.outreach.status|capfirst }}</a>
+                {% if draft.outreach %}<a href="{% url 'booking:message' draft.outreach.pk %}">{% if draft.outreach.status == 'approved' %}Queued{% else %}{{ draft.outreach.status|capfirst }}{% endif %}</a>
+                  {% if draft.outreach.status == 'approved' and draft.outreach.job.error_code == 'daily_send_limit' %}<small>Daily limit · Next check {% local_timestamp draft.outreach.job.run_after %}</small>{% endif %}
                 {% elif draft.status == 'draft' %}Awaiting review
                 {% elif draft.status == 'gmail_pending' %}Queued
                 {% elif draft.status == 'gmail_creating' %}Saving to Gmail
                 {% elif draft.status == 'gmail_saved' %}Created in Gmail
+                {% elif draft.gmail_export.sent_at %}Sent from Gmail · {% local_timestamp draft.gmail_export.sent_at %}
                 {% elif draft.status == 'gmail_uncertain' %}Unconfirmed · Check Gmail Drafts before retrying
                 {% elif draft.status == 'gmail_failed' %}Failed · Check Gmail authorization and contact details
                 {% else %}{{ draft.status|capfirst }}{% endif %}
@@ -47,6 +54,17 @@
       {% if available %}<div class="feature-actions"><button class="btn btn-add" name="action" value="review">Review selected emails</button></div>{% endif %}
     </form>
   </section>
+  {% if can_delete %}
+    <details class="booking-panel campaign-panel">
+      <summary>Delete campaign</summary>
+      <form method="post" action="{% url 'booking:campaign' campaign.pk %}">
+        {% csrf_token %}
+        <p>Deleting this campaign removes its copies and tracking from BandMate. The drafts in Gmail are untouched. Check Gmail Sent first if you sent a draft recently.</p>
+        <label><input type="checkbox" name="confirm" value="delete_draft_campaign" required> Delete {{ campaign.name }} from BandMate.</label>
+        <div class="feature-actions"><button class="btn btn-danger" name="action" value="delete">Confirm deletion</button></div>
+      </form>
+    </details>
+  {% endif %}
 </div>
 {% endblock %}
 {% block extra_scripts %}<script defer src="{% static 'booking/campaign.js' %}"></script>{% endblock %}

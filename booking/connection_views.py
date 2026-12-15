@@ -15,7 +15,8 @@ from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_GET, require_POST, require_safe
 from bandmate.credential_vault import seal, VaultUnavailable
 from player.group_permissions import audit
-from .forms import BandWebsiteForm, HomeBaseForm, OpenAIKeyForm, AIPolicyForm, GmailOAuthClientForm, ModelPricingForm, ProviderCredentialForm
+from .forms import (BandWebsiteForm, HomeBaseForm, OpenAIKeyForm, AIPolicyForm, GmailOAuthClientForm,
+    GmailSendingForm, ModelPricingForm, ProviderCredentialForm)
 from .models import (BookingSettings, BookingOpenAICredential, BookingGmailConnection, BookingProviderCredential,
     GmailOAuthState, BookingJob, BookingAIUsage, BookingBudgetReservation, BookingProviderRequest)
 from .permissions import require_booking, can_manage_connections
@@ -29,7 +30,12 @@ def manager(request):
         raise Http404
 
 
-CONNECTION_SETTINGS_ACTIONS = {'band_website', 'home_base', 'key', 'policy', 'model_pricing', 'gmail_oauth', *BookingProviderCredential.Provider.values}
+BAND_FORMS = {
+    'band_website': (BandWebsiteForm, '#band-website'),
+    'home_base': (HomeBaseForm, '#booking-home-base'),
+    'gmail_sending': (GmailSendingForm, '#gmail-settings'),
+}
+CONNECTION_SETTINGS_ACTIONS = {*BAND_FORMS, 'key', 'policy', 'model_pricing', 'gmail_oauth', *BookingProviderCredential.Provider.values}
 
 
 @login_required
@@ -47,17 +53,21 @@ def save_connection_settings(request, action):
     key_form, policy_form, gmail_form, pricing_form = None, None, None, None
     provider_forms = {}
     error = None
-    if action in ('band_website', 'home_base'):
+    if action in BAND_FORMS:
         with transaction.atomic():
             lock_band(group)
             manager(request)
             config.refresh_from_db()
-            form_class = BandWebsiteForm if action == 'band_website' else HomeBaseForm
+            form_class, section = BAND_FORMS[action]
             form = form_class(request.POST, instance=config)
             if form.is_valid():
                 config.save(update_fields=form.Meta.fields)
+                if action == 'gmail_sending':
+                    # Let previously delayed messages use a newly available slot immediately.
+                    BookingJob.objects.filter(group=group, kind='gmail_send', status='pending',
+                        error_code='daily_send_limit').update(run_after=timezone.now())
                 audit(group, request.user, f'booking.{action}.updated')
-                return '#band-website' if action == 'band_website' else '#booking-home-base', None
+                return section, None
             return None, {**connection_context(group), f'{action}_form': form}
     if action == 'key':
         key_form = OpenAIKeyForm(request.POST)
@@ -264,6 +274,7 @@ def connection_context(group, key_form=None, policy_form=None, error=None, gmail
         'gmail_verified': bool(gmail_configured(gmail) and gmail.is_connected and gmail.refresh_ciphertext
             and gmail.tested_at and not gmail.last_error_code),
         'gmail_form': gmail_form if gmail_form is not None else GmailOAuthClientForm(connection=gmail),
+        'gmail_sending_form': GmailSendingForm(instance=config),
         'gmail_send_enabled': can_send_gmail(gmail),
         'gmail_compose_enabled': bool(gmail and gmail.is_connected and GMAIL_COMPOSE_SCOPE in gmail.granted_scopes),
         'jobs': BookingJob.objects.filter(group=group, kind__in=[

@@ -27,9 +27,10 @@ def campaign_access(group):
         account = outreach.connection(group, sending=False)
     except ValidationError:
         account = None
-    return {'account': account, 'can_draft': bool(account and GMAIL_COMPOSE_SCOPE in account.granted_scopes),
-        'can_send': can_send_gmail(account) and settings.BOOKING_SEND_DAILY_LIMIT > 0,
-        'daily_limit': settings.BOOKING_SEND_DAILY_LIMIT}
+    return {'account': account, 'window': outreach.send_window(group) if account else None,
+        'can_draft': bool(account and GMAIL_COMPOSE_SCOPE in account.granted_scopes),
+        'can_send': can_send_gmail(account) and settings.BOOKING_SEND_ENABLED,
+        'sending_enabled': settings.BOOKING_SEND_ENABLED}
 
 
 @login_required
@@ -87,6 +88,11 @@ def campaign(request, campaign_id):
     context['available'] = context['can_draft' if row.delivery == 'draft' else 'can_send']
     action = request.POST.get('action') if request.method == 'POST' else ''
     try:
+        if action == 'delete':
+            if request.POST.get('confirm') != 'delete_draft_campaign':
+                raise ValidationError('Confirm deletion of this campaign first.')
+            campaigns.delete(row, request.user)
+            return redirect(reverse('booking:drafts') + '#campaigns')
         if action == 'approve':
             if request.POST.get('confirm') != row.delivery + '_exact_campaign':
                 raise ValidationError('Review and confirm the selected messages first.')
@@ -101,7 +107,8 @@ def campaign(request, campaign_id):
         context['error'] = ' '.join(exc.messages)
     except IntegrityError:
         context['error'] = 'An approval changed. Check the current delivery status before trying again.'
-    context['drafts'] = row.drafts.filter(group=group).select_related('location', 'outreach').order_by('pk')
+    context['can_delete'] = campaigns.can_delete(row)
+    context['drafts'] = row.drafts.filter(group=group).select_related('location', 'outreach__job', 'gmail_export').order_by('pk')
     return render(request, 'booking/campaign.html', context)
 
 

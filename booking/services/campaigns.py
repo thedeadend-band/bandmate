@@ -2,11 +2,11 @@
 import uuid
 from datetime import timedelta
 
-from django.conf import settings
 from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from booking.models import (BookingCampaign, BookingContact, BookingContactLocation, BookingDraft,
@@ -20,6 +20,30 @@ from .geography import home_distance
 from .records import EDIT_ROLES, SuppressionIndex, lock_band
 
 SIGNATURE = 'booking.campaign.review'
+
+
+def can_delete(campaign):
+    # An abandoned preview also has only local drafts, even if the user chose Send.
+    return not campaign.drafts.filter(
+        ~Q(status__in=('draft', 'gmail_saved', 'gmail_failed'))
+        | ~Q(group=campaign.group)
+        | Q(outreach__isnull=False)
+        | Q(gmail_export__sent_at__isnull=False)
+        | Q(gmail_export__job__status__in=('pending', 'processing'))
+    ).exists()
+
+
+@transaction.atomic
+def delete(campaign, actor):
+    group = campaign.group
+    lock_band(group)
+    require_booking(actor, group, EDIT_ROLES)
+    if not can_delete(campaign):
+        raise ValidationError('Only campaigns with unsent drafts and no active or uncertain deliveries can be deleted.')
+    BookingGmailDraft.objects.filter(group=group, draft__campaign=campaign).delete()
+    campaign.drafts.filter(group=group).delete()
+    audit(group, actor, 'booking.campaign.deleted', campaign.pk)
+    campaign.delete()
 
 
 def delivery_account(group, delivery):
@@ -124,8 +148,6 @@ def review(campaign, actor, selected=None):
         items.append((draft, data))
     if not items or (selected is not None and len(items) != len(selected)):
         raise ValidationError('Select available drafts and review them again.')
-    if campaign.delivery == 'send' and len(items) > settings.BOOKING_SEND_DAILY_LIMIT:
-        raise ValidationError(f'The daily send limit is {settings.BOOKING_SEND_DAILY_LIMIT}. Select fewer drafts for review.')
     proof = {'campaign': str(campaign.identity), 'delivery': campaign.delivery, 'actor': actor.pk, 'generation': account.generation,
              'messages': {str(draft.pk): outreach.fingerprint(data) for draft, data in items}}
     return items, proof
@@ -143,17 +165,18 @@ def approve(campaign, actor, token):
     if proof != reviewed:
         raise ValidationError('The campaign changed. Review the current messages again.')
     # Any failed approval rolls back every approval and queued job in this batch.
-    for draft, data in items:
-        key = uuid.uuid5(campaign.identity, str(draft.pk))
-        content_hash = proof['messages'][str(draft.pk)]
-        if campaign.delivery == 'draft':
-            now = timezone.now()
+    if campaign.delivery == 'draft':
+        now = timezone.now()
+        for draft, data in items:
+            key = uuid.uuid5(campaign.identity, str(draft.pk))
             job = BookingJob.objects.create(group=group, actor=actor, kind=BookingJob.Kind.GMAIL_DRAFT,
                 idempotency_key=key, credential_generation=proof['generation'], run_after=now)
             BookingGmailDraft.objects.create(group=group, draft=draft, job=job, mailbox=data['from'],
-                content_hash=content_hash, expires_at=now + timedelta(hours=24))
+                content_hash=proof['messages'][str(draft.pk)], expires_at=now + timedelta(hours=24))
             draft.status = 'gmail_pending'
             draft.save(update_fields=['status', 'updated_at'])
-        else:
-            outreach.approve_send(group, actor, draft.pk, draft.revision, content_hash, key, proof['generation'])
+    else:
+        approvals = [(draft.pk, draft.revision, proof['messages'][str(draft.pk)],
+                      uuid.uuid5(campaign.identity, str(draft.pk))) for draft, _ in items]
+        outreach.approve_sends(group, actor, approvals, proof['generation'])
     audit(group, actor, 'booking.campaign.approved', campaign.pk, new=len(items))

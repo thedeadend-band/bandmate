@@ -53,6 +53,14 @@ at least one received message from that address is unread in the inbox, even if 
 newer message was sent. Reading or archiving the message in Gmail clears the badge
 on the next completed check. The sync never marks messages read.
 
+For outstanding campaign drafts, the same contact sync also checks Sent for
+the original mailbox and booking address. It checks the BandMate draft header,
+original Message-ID or an unambiguous matching Gmail thread without reply
+headers. [Gmail assigns a new ID when a draft is sent](https://developers.google.com/workspace/gmail/api/guides/drafts).
+A missing draft alone does not prove delivery. Edits, removed headers, changed
+recipients or threads and older exports can prevent a match. A matched Gmail
+message ID and timestamp remain part of campaign history after sync stops.
+
 Locations and opportunities share activity with their linked contact. Confirmed
 outreach updates the date immediately even when contact sync is off. Gmail can
 advance this date. The date records the latest known exchange, so deleting mail

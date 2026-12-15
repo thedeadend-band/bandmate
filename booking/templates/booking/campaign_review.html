@@ -29,7 +29,8 @@
       <label><input type="checkbox" name="confirm" value="draft_exact_campaign" required> I approve creating these drafts in {{ account.mailbox }}.</label>
       <div class="feature-actions"><button class="btn btn-add" name="action" value="approve">Create {{ items|length }} Gmail draft{{ items|length|pluralize }}</button></div>
     {% else %}
-      <p>Approval queues each email for delivery. This band can approve up to {{ daily_limit }} emails and one per recipient in 24 hours.</p>
+      <p>This band can send {{ window.limit }} emails in a rolling 24 hours. {{ window.remaining }} slots are currently available across all campaigns and individual emails. Any remaining emails will send automatically as slots open over the following days.</p>
+      <p>Each recipient can have one approved email per 24 hours. You can cancel a queued email from its delivery page before sending starts.</p>
       <label><input type="checkbox" name="confirm" value="send_exact_campaign" required> I reviewed every recipient, sender and message and authorize sending these exact emails.</label>
       <div class="feature-actions"><button class="btn btn-add" name="action" value="approve">Approve and send {{ items|length }} email{{ items|length|pluralize }}</button></div>
     {% endif %}

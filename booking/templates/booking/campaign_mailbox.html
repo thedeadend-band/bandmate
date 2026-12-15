@@ -1,9 +1,12 @@
+{% load player_tags %}
 <p class="campaign-note">
   {% if account %}
     Gmail · <strong>{{ account.mailbox }}</strong>
-    {% if can_send %} · Up to {{ daily_limit }} send approvals per 24 hours for this band.
-    {% elif not daily_limit %} · Sending is disabled on this server.
-    {% else %} · Read-only access.{% endif %}
+    {% if not sending_enabled %} · Sending is disabled on this server.
+    {% elif not can_send %} · Read-only access.
+    {% else %} · {{ window.used }} of {{ window.limit }} emails counted in the last 24 hours.
+      {% if window.next_slot %}Next slot {% local_timestamp window.next_slot %}.{% endif %}
+    {% endif %}
     {% if not can_draft %}
       <br>{% if user.is_staff %}<a href="{% url 'admin_home' %}#gmail-settings">Authorize Gmail drafts and reviewed sending in Settings</a>{% else %}Ask a site admin to authorize Gmail drafts and reviewed sending in Settings.{% endif %}
     {% endif %}

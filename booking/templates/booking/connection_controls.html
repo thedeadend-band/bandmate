@@ -84,11 +84,16 @@
   {% if gmail.is_connected %}<p>Changing the OAuth settings disconnects the current mailbox. Reconnect it after saving.</p>{% endif %}
   <button class="btn btn-add" type="submit">Save Gmail OAuth settings</button>
 </form>
+<form method="post" action="{% url 'admin_home' %}#gmail-settings" class="wiz-form">
+  {% csrf_token %}<input type="hidden" name="action" value="gmail_sending">
+  {% include "player/feature_form_fields.html" with form=controls.gmail_sending_form %}
+  <button class="btn btn-secondary" type="submit">Save daily email limit</button>
+</form>
 {% if gmail_configured and gmail.is_connected %}<p>Connected mailbox: <strong>{{ gmail.mailbox }}</strong>. {% if gmail_compose_enabled %}Gmail drafts and reviewed sending authorized.{% elif gmail_send_enabled %}Reviewed sending authorized.{% else %}Read-only authorization.{% endif %}</p>
 <form method="post" action="{% url 'booking:gmail_contact_sync' %}" class="wiz-form">
   {% csrf_token %}<input type="hidden" name="generation" value="{{ gmail.generation }}">
   <h3>Booking contact activity</h3>
-  <p>Check Gmail every 10 minutes for mail exchanged with saved booking contacts. Band members see the latest date and unread inbox status. This uses address headers, dates and labels only. No email content is sent to AI.</p>
+  <p>Check Gmail every 10 minutes for mail exchanged with saved booking contacts. Band members see the latest date, unread inbox status and campaign drafts sent from Gmail. BandMate uses address headers, dates, labels and message identifiers to match sent drafts. This sync reads no email bodies and sends nothing to AI.</p>
   {% if gmail.contact_sync %}
     {% if gmail.contact_sync.error_code %}
       <p role="alert">Contact sync needs attention ({{ gmail.contact_sync.error_code }}). The worker will retry automatically.</p>

@@ -130,6 +130,17 @@ class AIPolicyForm(forms.ModelForm):
         return cleaned
 
 
+class GmailSendingForm(forms.ModelForm):
+    class Meta:
+        model = BookingSettings
+        fields = ['gmail_daily_send_limit']
+        labels = {'gmail_daily_send_limit': 'Daily email limit'}
+        widgets = {'gmail_daily_send_limit': forms.NumberInput(attrs={'min': 1})}
+        help_texts = {'gmail_daily_send_limit': 'Maximum emails for this band in a rolling 24 hours. '
+            'Campaigns and individual emails share this allowance. Drafts do not count until sent. '
+            'Matched manual sends count once synced. BandMate cannot prevent sends made directly in Gmail.'}
+
+
 class GmailOAuthClientForm(forms.Form):
     client_id = forms.CharField(label='Gmail OAuth client ID', max_length=512,
         widget=forms.TextInput(attrs={'class': 'form-input', 'autocomplete': 'off'}))

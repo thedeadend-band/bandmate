@@ -63,8 +63,8 @@ Changes to Python code require restarting this launcher. No system service is in
 ## Provider boundary
 
 The walkthrough starts with no Gmail or Google Calendar connection. Public
-keyword search and geocoding are off until configured, and the Gmail sending
-quota is zero. The launcher runs OpenAI key tests, manually approved Review AI
+keyword search and geocoding are off until configured. The isolated profile
+disables Gmail sending. The launcher runs OpenAI key tests, manually approved Review AI
 jobs and coordinate lookups.
 Existing unit/integration tests cover those workflows with mocked transports:
 
@@ -94,7 +94,7 @@ text and token limits, and skips previously analyzed or removed messages.
 
 In Settings, enter the OpenAI key and click **Test key connection** before
 enabling AI and setting its limits. In Gmail, review and authorize the read-only
-connection. The local launcher keeps the Gmail sending quota at zero. See `GMAIL_OAUTH.md`,
+connection. The local launcher keeps Gmail sending disabled. See `GMAIL_OAUTH.md`,
 `CALENDAR_OAUTH_AND_EDITING.md`, `OPENAI_SETUP.md` and `INSTALL_UPDATE.md` before
 setting up that separate profile. The existing audio wizard can contact its own
 external services if you explicitly use its search/download features.
