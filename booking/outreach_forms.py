@@ -4,7 +4,7 @@ from django.core.validators import validate_email
 from .models import BookingContact, BookingEmailTemplate, BookingDraft
 from .services.email_html import clean_body
 
-PLACEHOLDERS = {'band_name', 'venue_name', 'event_name', 'organizer_name', 'prior_contact_context',
+PLACEHOLDERS = {'band_name', 'band_website', 'venue_name', 'event_name', 'organizer_name', 'prior_contact_context',
     'year', 'epk_url', 'available_dates', 'contact_name'}
 PATTERN = re.compile(r'{{\s*([a-z_]+)\s*}}')
 

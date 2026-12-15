@@ -15,6 +15,7 @@ class BookingSettings(models.Model):
     group = models.OneToOneField('player.Group', on_delete=models.CASCADE,
                                  related_name='booking_settings')
     enabled = models.BooleanField(default=False)
+    band_website = models.URLField(max_length=1000, blank=True)
     epk_url = models.URLField(max_length=1000, blank=True)
     search_center = models.CharField(max_length=200, blank=True)
     radius_miles = models.PositiveIntegerField(

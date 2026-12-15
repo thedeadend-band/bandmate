@@ -131,6 +131,16 @@
 </section>
 {% endfor %}
 
+<section class="settings-section" id="band-website">
+  <h2 class="settings-subtitle">Band website</h2>
+  <p>Use <code>{% verbatim %}{{band_website}}{% endverbatim %}</code> in outreach templates to include this band's website.</p>
+  <form method="post" action="{% url 'admin_home' %}#band-website" class="wiz-form">
+    {% csrf_token %}<input type="hidden" name="action" value="band_website">
+    {% include 'player/feature_form_fields.html' with form=controls.band_website_form %}
+    <button class="btn btn-add" type="submit">Save band website</button>
+  </form>
+</section>
+
 <section class="settings-section" id="booking-home-base">
   <h2 class="settings-subtitle">Band home base</h2>
   <p>Booking and Gigs show straight-line miles from these coordinates. Enter decimal degrees, using negative values for west and south.</p>

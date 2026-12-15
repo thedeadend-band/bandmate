@@ -21,7 +21,10 @@
     </div>
     <div class="email-link" hidden>
       <input type="text" inputmode="url" placeholder="https://…" aria-label="Link destination" autocomplete="off">
-      {% if placeholders %}<button type="button" data-epk title="Use the EPK link">EPK</button>{% endif %}
+      {% if placeholders %}
+        <button type="button" data-link-placeholder="band_website" title="Use the band website">Band website</button>
+        <button type="button" data-link-placeholder="epk_url" title="Use the EPK link">EPK</button>
+      {% endif %}
       <button type="button" data-apply>Apply</button>
       <button type="button" data-unlink>Unlink</button>
       <button type="button" data-cancel>Cancel</button>

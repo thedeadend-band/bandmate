@@ -17,7 +17,7 @@
   let source = false;
 
   function validLink(value) {
-    if (isTemplate && /^{{\s*epk_url\s*}}$/.test(value)) return true;
+    if (isTemplate && /^{{\s*(epk_url|band_website)\s*}}$/.test(value)) return true;
     if (!/^(https?:\/\/|mailto:|tel:)[^\s<>"{}]+$/i.test(value)) return false;
     try { new URL(value); return true; } catch { return false; }
   }
@@ -208,9 +208,11 @@
   links.querySelector('[data-apply]').addEventListener('click', applyLink);
   links.querySelector('[data-cancel]').addEventListener('click', closeLink);
   links.querySelector('[data-unlink]').addEventListener('click', () => { closeLink(); execute('unlink'); });
-  links.querySelector('[data-epk]')?.addEventListener('click', () => {
-    destination.value = '{{epk_url}}';
-    applyLink();
+  links.querySelectorAll('[data-link-placeholder]').forEach(button => {
+    button.addEventListener('click', () => {
+      destination.value = '{{' + button.dataset.linkPlaceholder + '}}';
+      applyLink();
+    });
   });
   destination.addEventListener('input', () => destination.setCustomValidity(''));
   destination.addEventListener('keydown', event => {

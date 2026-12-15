@@ -15,10 +15,15 @@
   <h2>Email templates</h2>
   <div class="feature-table-scroll">
     <table class="feature-table">
-      <thead><tr><th>Template</th><th>Location type</th><th>Version</th></tr></thead>
+      <thead><tr><th>Template</th><th>Location type</th><th>Version</th><th>Actions</th></tr></thead>
       <tbody>{% for row in rows %}
-        <tr><td><a href="{% url 'booking:template_edit' row.pk %}">{{ row.name }}</a></td><td>{{ row.get_category_display }}</td><td>{{ row.revision }}</td></tr>
-      {% empty %}<tr><td colspan="3">No email templates yet.</td></tr>{% endfor %}</tbody>
+        <tr>
+          <td><a href="{% url 'booking:template_edit' row.pk %}">{{ row.name }}</a></td>
+          <td>{{ row.get_category_display }}</td>
+          <td>{{ row.revision }}</td>
+          <td><a class="btn btn-secondary" href="{% url 'booking:template_preview' row.pk %}" aria-label="Preview {{ row.name }}">Preview</a></td>
+        </tr>
+      {% empty %}<tr><td colspan="4">No email templates yet.</td></tr>{% endfor %}</tbody>
     </table>
   </div>
 </section>

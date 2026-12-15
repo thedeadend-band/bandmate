@@ -1,5 +1,19 @@
 from django import forms
 from .models import BookingSettings
+from .services.records import canonical_url
+
+
+class BandWebsiteForm(forms.ModelForm):
+    band_website = forms.URLField(max_length=1000, required=False, assume_scheme='https',
+        label='Website URL', widget=forms.URLInput(attrs={'placeholder': 'https://yourband.com'}))
+
+    class Meta:
+        model = BookingSettings
+        fields = ['band_website']
+
+    def clean_band_website(self):
+        url = self.cleaned_data['band_website']
+        return canonical_url(url) if url else ''
 
 
 class HomeBaseForm(forms.ModelForm):

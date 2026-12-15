@@ -7,6 +7,16 @@ Development validation uses mocked providers and disposable databases only.
 
 ## Templates and drafts
 
+Set the band's public website under **Settings → Band website**. In **Booking →
+Outreach**, use `{{band_website}}` in the subject or body, or select text in the
+editor and choose **Insert or edit link → Band website**. This setting is
+independent of the EPK link. Changes apply to future drafts.
+
+Choose **Preview** beside a template to see its latest saved version with the
+band's name and links and sample booking details. The preview flags missing
+links and shows the plain-text fallback for formatted messages. It works
+without a Gmail connection and creates no drafts or delivery jobs.
+
 Managers maintain named venue/festival/civic/follow-up templates. Every save adds
 an immutable version; earlier drafts retain their original version. Only documented
 `{{placeholder}}` substitutions are accepted—no Django template execution. A draft

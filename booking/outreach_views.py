@@ -10,7 +10,8 @@ from player.group_permissions import audit
 from .models import (BookingEmailTemplate, BookingTemplateVersion, BookingDraft, BookingOpportunity,
     BookingOutreachMessage, BookingReply, BookingJob, BookingSettings)
 from .permissions import require_booking
-from .outreach_forms import TemplateForm, ComposeForm, DraftForm, PLACEHOLDERS
+from .outreach_forms import TemplateForm, ComposeForm, DraftForm, PATTERN, PLACEHOLDERS
+from .services.email_html import plain_text
 from .services.records import EDIT_ROLES, lock_band
 from .services import outreach
 
@@ -22,6 +23,35 @@ def templates(request):
     return render(request, 'booking/templates.html', {'nav_active': 'booking', 'is_manager': role in outreach.MANAGERS,
         'epk_url': BookingSettings.objects.get(group=request.active_group).epk_url,
         'rows': BookingEmailTemplate.objects.filter(group=request.active_group).order_by('name')})
+
+
+@login_required
+@require_GET
+def template_preview(request, template_id):
+    group = request.active_group
+    require_booking(request.user, group)
+    template = get_object_or_404(BookingEmailTemplate, pk=template_id, group=group)
+    version = template.versions.filter(group=group).order_by('-number').first()
+    if not version:
+        raise Http404
+    values = outreach.band_values(group)
+    used = set(PATTERN.findall(version.subject)) | set(PATTERN.findall(version.body))
+    missing = {key for key in used if key in values and not values[key]}
+    values.update(venue_name='Harbor Park Pavilion', event_name='Summer Nights at the Pavilion',
+        contact_name='Jamie Rivera', organizer_name='Harbor Parks and Recreation',
+        year=str(timezone.localdate().year + 1), available_dates='July 10 and August 14',
+        prior_contact_context='We enjoyed meeting you at the summer concert series last year.')
+    if 'band_website' in missing:
+        values['band_website'] = '[Band website not set]'
+    if 'epk_url' in missing:
+        values['epk_url'] = '[EPK link not set]'
+    preview = {'nav_active': 'booking', 'template': template, 'version': version, 'missing': missing}
+    try:
+        subject, body = outreach.render_template(version, values)
+        preview.update(subject=subject, body=body, fallback=plain_text(body) if version.is_html else '')
+    except ValidationError as exc:
+        preview['error'] = ' '.join(exc.messages)
+    return render(request, 'booking/template_preview.html', preview)
 
 
 @login_required

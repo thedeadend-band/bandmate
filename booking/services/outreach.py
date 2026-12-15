@@ -108,6 +108,31 @@ def save_template(group, actor, data, template=None):
     return template
 
 
+def band_values(group):
+    config = BookingSettings.objects.get(group=group)
+    return {'band_name': group.name, 'band_website': config.band_website, 'epk_url': config.epk_url}
+
+
+def render_template(version, context):
+    """Use the same substitution and HTML rules for previews and actual drafts."""
+    def render(value, rich=False):
+        validate_template(value)
+        missing = sorted({name for name in PATTERN.findall(value) if not context.get(name)})
+        if missing:
+            message = 'Missing template values: ' + ', '.join(missing)
+            if 'band_website' in missing:
+                message += '. Ask a site admin to set the band website in Settings.'
+            raise ValidationError(message)
+        if rich:
+            def substitute(match):
+                text = escape(context[match[1]])
+                return text.replace('\r\n', '\n').replace('\n', '<br>')
+            return clean_body(PATTERN.sub(substitute, value))
+        return PATTERN.sub(lambda match: context[match[1]], value)
+
+    return render(version.subject), render(version.body, version.is_html)
+
+
 @transaction.atomic
 def compose(group, actor, opportunity, data, parent=None):
     lock_band(group)
@@ -120,12 +145,12 @@ def compose(group, actor, opportunity, data, parent=None):
             is_archived=False, approved_for_outreach=True, kind='epk').first()
         if not resource or data.get('epk_url'):
             raise ValidationError('Choose an active, approved EPK resource or enter a separate URL.')
-    context = {'band_name': group.name, 'event_name': opportunity.name, 'year': str(opportunity.event_year),
+    context = {**band_values(group), 'event_name': opportunity.name, 'year': str(opportunity.event_year),
         'venue_name': opportunity.venue.name if opportunity.venue_id else '',
         'organizer_name': opportunity.contact.name if opportunity.contact_id else '',
         'contact_name': contact.name, 'prior_contact_context': opportunity.history_evidence,
-        'epk_url': resource.url if resource else data.get('epk_url') or BookingSettings.objects.get(group=group).epk_url,
         'available_dates': data.get('available_dates', '')}
+    context['epk_url'] = resource.url if resource else data.get('epk_url') or context['epk_url']
     if resource:
         context.update(epk_resource_identity=str(resource.identity), epk_resource_revision=resource.revision)
     version = None
@@ -137,18 +162,7 @@ def compose(group, actor, opportunity, data, parent=None):
         version = versions.order_by('-number').first()
         if not version:
             raise ValidationError('No template version is available.')
-        def render(value, rich=False):
-            validate_template(value)
-            missing = [name for name in PATTERN.findall(value) if not context[name]]
-            if missing:
-                raise ValidationError('Missing template values: ' + ', '.join(sorted(set(missing))))
-            if rich:
-                def substitute(match):
-                    text = escape(context[match[1]])
-                    return text.replace('\r\n', '\n').replace('\n', '<br>')
-                return clean_body(PATTERN.sub(substitute, value))
-            return PATTERN.sub(lambda match: context[match[1]], value)
-        subject, body = render(version.subject), render(version.body, version.is_html)
+        subject, body = render_template(version, context)
     else:
         subject, body = 'Booking inquiry: ' + opportunity.name, 'Hello ' + contact.name + ',\n\n'
     if parent:

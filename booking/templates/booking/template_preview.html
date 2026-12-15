@@ -1,0 +1,27 @@
+{% extends "player/base.html" %}
+{% load static %}
+{% block title %}Preview · {{ template.name }} – Booking{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'booking/outreach_editor.css' %}">{% endblock %}
+{% block content %}
+<div class="wiz-content feature-content">
+  <a class="back-link" href="{% url 'booking:drafts' %}">Back to Outreach</a>
+  <h1 class="page-title">Preview · {{ template.name }}</h1>
+  <p>{{ template.get_category_display }} · Version {{ version.number }}</p>
+  <p>This preview uses your band’s saved details and sample contact, event and availability information.</p>
+  {% if 'band_website' in missing %}
+    <p role="status">No band website is saved. {% if user.is_staff %}<a href="{% url 'admin_home' %}#band-website">Set the band website</a> in Settings.{% else %}Ask a site admin to add it in Settings.{% endif %}</p>
+  {% endif %}
+  {% if 'epk_url' in missing %}
+    <p role="status">No EPK link is saved. <a href="{% url 'booking:epk_edit' %}">Add an EPK link</a> or supply one when creating a draft.</p>
+  {% endif %}
+  {% if error %}
+    <p class="error-text" role="alert">{{ error }}</p>
+  {% else %}
+    <h2>{{ subject }}</h2>
+    {% include "booking/email_body.html" with rich=version.is_html %}
+  {% endif %}
+  <div class="feature-actions">
+    <a class="btn btn-add" href="{% url 'booking:template_edit' template.pk %}">Edit template</a>
+  </div>
+</div>
+{% endblock %}

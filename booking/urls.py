@@ -30,6 +30,7 @@ urlpatterns = [
     path('templates/', outreach_views.templates, name='templates'),
     path('templates/new/', outreach_views.template_edit, name='template_new'),
     path('templates/<int:template_id>/', outreach_views.template_edit, name='template_edit'),
+    path('templates/<int:template_id>/preview/', outreach_views.template_preview, name='template_preview'),
     path('outreach/', outreach_views.templates, name='drafts'),
     path('drafts/', outreach_views.templates),
     path('opportunities/<int:opportunity_id>/draft/', outreach_views.compose, name='compose'),

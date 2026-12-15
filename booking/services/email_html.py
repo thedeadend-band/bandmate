@@ -8,13 +8,13 @@ from django.core.exceptions import ValidationError
 BLOCKS = {'p', 'div', 'blockquote', 'h2', 'h3', 'ol', 'ul', 'li'}
 TAGS = BLOCKS | {'a', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'strike'}
 LINK = re.compile(r'(?:https?://|mailto:|tel:)[^\s<>"{}]+', re.I)
-EPK = re.compile(r'{{\s*epk_url\s*}}')
+LINK_PLACEHOLDER = re.compile(r'{{\s*(epk_url|band_website)\s*}}')
 
 
 def sanitize(source, *, template=False):
     def link(tag, attr, value):
-        if template and EPK.fullmatch(value):
-            return '{{epk_url}}'
+        if template and (match := LINK_PLACEHOLDER.fullmatch(value)):
+            return '{{' + match[1] + '}}'
         return value if LINK.fullmatch(value) else None
 
     return nh3.clean(source, tags=TAGS, attributes={'a': {'href'}}, attribute_filter=link,

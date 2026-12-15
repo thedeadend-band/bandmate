@@ -125,6 +125,74 @@ class OutreachTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(BookingDraft.objects.exists())
 
+    def test_website_setting_and_preview_are_band_scoped_and_use_saved_version(self):
+        settings = reverse('admin_home')
+        self.assertContains(self.client.get(settings), 'name="band_website"')
+        site = 'https://music.example/live?ref=booking&band=a'
+        data = {'action': 'band_website', 'band_website': site}
+        self.assertRedirects(self.client.post(settings, data), settings + '#band-website', fetch_redirect_response=False)
+        self.assertEqual(BookingSettings.objects.get(group=self.a).band_website, site)
+        self.assertEqual(BookingSettings.objects.get(group=self.b).band_website, '')
+        for invalid in ('javascript:alert(1)', 'https://name:secret@music.example/', 'ftp://music.example/'):
+            response = self.client.post(settings, dict(data, band_website=invalid))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(BookingSettings.objects.get(group=self.a).band_website, site)
+        BookingSettings.objects.filter(group=self.a).update(epk_url='https://music.example/press')
+        template = save_template(self.a, self.manager, {'name': 'Venue pitch', 'category': 'venue',
+            'subject': 'Old subject', 'body': 'Old text'})
+        edit = reverse('booking:template_edit', args=[template.pk])
+        editor = self.client.get(edit)
+        self.assertContains(editor, 'data-link-placeholder="band_website"')
+        self.assertContains(editor, '<option value="band_website">')
+        self.assertEqual(self.client.post(edit, {'name': 'Venue pitch', 'category': 'venue', 'revision': 1,
+            'subject': '{{band_name}} · {{band_website}}', 'is_html': 'True',
+            'body': '<p>Hi {{contact_name}},</p><p><a href="{{ band_website }}">Listen live</a> · '
+                    '<a href="{{epk_url}}">Press kit</a></p>'}).status_code, 302)
+        preview = reverse('booking:template_preview', args=[template.pk])
+        self.login(self.editor)
+        self.assertContains(self.client.get(reverse('booking:drafts')), f'href="{preview}"')
+        page = self.client.get(preview)
+        self.assertContains(page, 'Version 2')
+        self.assertNotContains(page, 'Old subject')
+        self.assertContains(page, 'Hi Jamie Rivera,')
+        self.assertContains(page, 'href="https://music.example/live?ref=booking&amp;band=a"')
+        self.assertContains(page, 'href="https://music.example/press"')
+        self.assertContains(page, 'Plain-text version')
+        self.assertEqual(page.context['subject'], 'Band A · ' + site)
+        self.assertFalse(BookingDraft.objects.exists())
+        self.assertFalse(BookingJob.objects.exists())
+        self.assertEqual(self.client.post(preview).status_code, 405)
+        opportunity = BookingOpportunity.objects.get(group=self.a)
+        draft = compose(self.a, self.editor, opportunity, {'contact': opportunity.contact, 'template': template})
+        self.assertEqual(draft.body, page.context['body'].replace('Jamie Rivera', 'Booker'))
+        self.assertEqual(draft.context['band_website'], site)
+        self.login(group=self.b)
+        self.assertEqual(self.client.get(preview).status_code, 404)
+        self.login()
+        self.client.post(settings, dict(data, band_website=''))
+        self.assertContains(self.client.get(preview), 'No band website is saved')
+        with self.assertRaisesMessage(ValidationError, 'band_website'):
+            compose(self.a, self.manager, opportunity, {'contact': opportunity.contact, 'template': template})
+        draft.refresh_from_db()
+        self.assertEqual(draft.subject, 'Band A · ' + site)
+
+    def test_plain_template_preview_with_no_gmail_or_saved_links(self):
+        BookingGmailConnection.objects.all().delete()
+        template = save_template(self.a, self.manager, {'name': 'Plain', 'category': 'venue',
+            'subject': '{{band_name}} at {{venue_name}}', 'body': '<b>Literal</b> {{band_website}} {{epk_url}}'})
+        url = reverse('booking:template_preview', args=[template.pk])
+        self.login(self.viewer)
+        page = self.client.get(url)
+        self.assertContains(page, '&lt;b&gt;Literal&lt;/b&gt; [Band website not set] [EPK link not set]')
+        self.assertContains(page, 'Ask a site admin')
+        self.assertNotContains(page, '#band-website')
+        self.assertFalse(BookingDraft.objects.exists())
+        BookingSettings.objects.filter(group=self.a).update(band_website='https://band.example')
+        page = self.client.get(url)
+        self.assertContains(page, '&lt;b&gt;Literal&lt;/b&gt; https://band.example')
+        self.assertNotContains(page, 'No band website is saved')
+        self.assertFalse(BookingOutreachMessage.objects.exists())
+
     def test_html_template_draft_preview_and_gmail_delivery(self):
         url = reverse('booking:template_new')
         self.assertContains(self.client.get(url), 'outreach_editor.js')
