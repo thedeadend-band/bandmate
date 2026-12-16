@@ -1,6 +1,6 @@
 {% load static %}
 <div class="manual-outreach" id="manual-outreach">
-  {% if can_edit %}
+  {% if can_edit and not no_contact %}
     <details {% if manual_form.errors %}open{% endif %}>
       <summary class="btn btn-secondary">Log outreach</summary>
       <form method="post" action="#manual-outreach" class="wiz-form manual-entry">
@@ -18,7 +18,9 @@
         {% for entry in record.manual_entries %}
           <li>
             <strong>{{ entry.contacted_on|date:"M j, Y" }}</strong> · {{ entry.get_channel_display }}
-            {% if kind == 'locations' and entry.opportunity_id %}
+            {% if kind == 'locations' and entry.opportunity.deleted_at %}
+              · Deleted opportunity
+            {% elif kind == 'locations' and entry.opportunity_id %}
               · <a href="{% url 'booking:record_detail' 'opportunities' entry.opportunity_id %}">View opportunity</a>
             {% elif kind == 'opportunities' and not entry.opportunity_id %} · Location{% endif %}
             {% if entry.note %}<p>{{ entry.note }}</p>{% endif %}

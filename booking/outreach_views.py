@@ -4,7 +4,7 @@ from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.http import HttpResponseBadRequest, Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -18,7 +18,7 @@ from .permissions import require_booking
 from .outreach_forms import TemplateForm, ComposeForm, DraftForm, PATTERN, PLACEHOLDERS
 from .services.directory import attach_contact_channels
 from .services.email_html import plain_text
-from .services.records import EDIT_ROLES, lock_band
+from .services.records import EDIT_ROLES, SuppressionIndex, lock_band
 from .services import campaigns, outreach
 from .services.connections import GMAIL_COMPOSE_SCOPE, can_send_gmail
 
@@ -45,6 +45,7 @@ def campaign_access(group):
 def templates(request):
     role = require_booking(request.user, request.active_group)
     history = BookingCampaign.objects.filter(group=request.active_group, is_archived=False).annotate(
+        can_delete=~Exists(campaigns.deletion_blockers(request.active_group, OuterRef('pk'))),
         total=Count('drafts'), saved=Count('drafts', filter=Q(drafts__status='gmail_saved')),
         sent=Count('drafts', filter=Q(drafts__status='sent'))).order_by('-created_at')
     return render(request, 'booking/templates.html', {'nav_active': 'booking', 'is_manager': role in outreach.MANAGERS,
@@ -118,6 +119,9 @@ def campaign(request, campaign_id):
         context['error'] = 'An approval changed. Check the current delivery status before trying again.'
     context['can_delete'] = campaigns.can_delete(row)
     context['drafts'] = row.drafts.filter(group=group).select_related('location', 'outreach__job', 'gmail_export').order_by('pk')
+    restrictions = SuppressionIndex(group)
+    for item in context['drafts']:
+        item.location_blocked = restrictions.blocked(item.location, sending=True)
     return render(request, 'booking/campaign.html', context)
 
 

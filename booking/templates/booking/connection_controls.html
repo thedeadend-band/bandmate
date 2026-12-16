@@ -90,17 +90,17 @@
   <button class="btn btn-secondary" type="submit">Save daily email limit</button>
 </form>
 {% if gmail_configured and gmail.is_connected %}<p>Connected mailbox: <strong>{{ gmail.mailbox }}</strong>. {% if gmail_compose_enabled %}Gmail drafts and reviewed sending authorized.{% elif gmail_send_enabled %}Reviewed sending authorized.{% else %}Read-only authorization.{% endif %}</p>
+<h3>Booking contact activity</h3>
+<p>Check Gmail every 10 minutes for mail exchanged with saved booking contacts. Band members see the latest date, unread inbox status and campaign drafts sent from Gmail. BandMate uses address headers, dates, labels and message identifiers to match sent drafts. This sync reads no email bodies and sends nothing to AI.</p>
+{% if gmail.contact_sync %}
+  {% include 'booking/contact_sync.html' with sync=gmail.contact_sync source='settings' %}
+{% endif %}
 <form method="post" action="{% url 'booking:gmail_contact_sync' %}" class="wiz-form">
   {% csrf_token %}<input type="hidden" name="generation" value="{{ gmail.generation }}">
-  <h3>Booking contact activity</h3>
-  <p>Check Gmail every 10 minutes for mail exchanged with saved booking contacts. Band members see the latest date, unread inbox status and campaign drafts sent from Gmail. BandMate uses address headers, dates, labels and message identifiers to match sent drafts. This sync reads no email bodies and sends nothing to AI.</p>
   {% if gmail.contact_sync %}
-    {% if gmail.contact_sync.error_code %}
-      <p role="alert">Contact sync needs attention ({{ gmail.contact_sync.error_code }}). The worker will retry automatically.</p>
-      <button class="btn btn-secondary" name="sync" value="enable">Retry contact sync</button>
-    {% elif gmail.contact_sync.synced_at %}
-      <p>Last synced {% local_timestamp gmail.contact_sync.synced_at %}</p>
-    {% else %}<p>Waiting for the Booking worker to finish the first sync.</p>{% endif %}
+    {% if gmail.contact_sync.error_code == 'authorization_changed' %}
+      <button class="btn btn-secondary" name="sync" value="enable">Reauthorize contact sync</button>
+    {% endif %}
     <button class="btn btn-secondary" name="sync" value="disable">Stop sync and clear Gmail activity</button>
   {% else %}
     <button class="btn btn-secondary" name="sync" value="enable">Enable contact sync</button>

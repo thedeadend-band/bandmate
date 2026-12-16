@@ -14,6 +14,23 @@ and preserves old suppression matches through aliases.
 Opportunities from different years cannot merge. Starting next year's edition
 copies basic identity/relationships but no dates or date evidence.
 
+### Delete a location, contact or opportunity
+
+Choose **Delete** beside **Edit** on the record page. Review the affected
+links and unsent emails, then confirm. The confirmation page links to any
+opportunities or active gigs that still require the record. Move those links
+first. Manage confirmed gigs from **Gigs**.
+
+Deletion removes the record from active lists, maps and outreach. Removing a
+contact leaves its locations available for another booking contact. Removing a
+location keeps its contact and peers. Removing an opportunity keeps its location
+and contact and removes the opportunity's reminders from the calendar.
+
+BandMate cancels pending outreach for the record and retains an archived copy
+for history. Existing Gmail drafts and messages stay in Gmail. A deleted
+contact's address can be used again. Existing opt-outs remain in effect.
+Use **Blacklist location** when future outreach should also be blocked.
+
 Published application opening dates and verified deadlines require a source URL
 and excerpt identifying the relevant cycle. The application deadline may fall in
 the preceding calendar year. The event date must match its event year. Editing unrelated

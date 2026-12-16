@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from calendar_integrations.services.google import ProviderError
-from player.models import Group, GroupMembership
+from player.models import Group, GroupAccessAudit, GroupMembership
 from .models import (BookingContact, BookingContactActivity, BookingContactLocation, BookingContactSync,
     BookingManualOutreach, BookingJob,
     BookingEvidence, BookingGmailConnection, BookingLocation, BookingOpportunity, BookingSettings)
@@ -238,6 +238,97 @@ class ContactActivityTests(TestCase):
         self.assertEqual(response.status_code, 302)
         return BookingContactSync.objects.get(connection=self.connection)
 
+    def test_manual_refresh_is_shared_and_preserves_admin_consent_and_last_success(self):
+        outreach = reverse('booking:drafts')
+        self.assertContains(self.client.get(outreach), 'Gmail contact sync is off')
+        self.enable()
+        sync = self.run_due()
+        url = reverse('booking:gmail_contact_sync_progress', args=[sync.pk, sync.generation])
+        for page in (outreach, reverse('admin_home')):
+            response = self.client.get(page)
+            self.assertContains(response, 'Sync now', count=1)
+            self.assertContains(response, url)
+            self.assertContains(response, 'Last synced')
+            self.assertContains(response, 'data-local-time')
+            self.assertContains(response, 'booking/contact_sync.js')
+        member = User.objects.create_user('bandmate')
+        GroupMembership.objects.create(group=self.group, user=member)
+        self.client.force_login(member)
+        self.assertEqual(self.client.post(self.url, {'generation': 1, 'sync': 'disable'}).status_code, 404)
+        self.assertContains(self.client.get(outreach), 'Sync now')
+        status = self.client.get(url)
+        self.assertIn('no-store', status['Cache-Control'])
+        self.assertEqual(status.json()['state'], 'idle')
+        for _ in range(2):
+            response = self.client.post(url, HTTP_ACCEPT='application/json')
+            self.assertEqual(response.json()['state'], 'queued')
+            self.assertEqual(response.json()['synced_at'], status.json()['synced_at'])
+        self.assertEqual(GroupAccessAudit.objects.filter(actor=member, action='booking.gmail.contact_sync_requested').count(), 1)
+        sync.refresh_from_db()
+        self.assertEqual(sync.approved_by, self.admin)
+        self.assertLessEqual(sync.next_run_at, timezone.now())
+        # A manual check queries recent activity even if Gmail reports an unchanged history ID.
+        self.run_due()
+        self.assertEqual(len(self.queries), 2)
+        self.assertIn('after:', self.queries[-1])
+        self.assertEqual(self.client.get(url).json()['state'], 'idle')
+
+    def test_sync_progress_is_band_and_authorization_scoped(self):
+        sync = self.enable()
+        url = reverse('booking:gmail_contact_sync_progress', args=[sync.pk, sync.generation])
+        BookingSettings.objects.create(group=self.other, enabled=True)
+        session = self.client.session
+        session['active_group_id'] = self.other.pk
+        session.save()
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.post(url).status_code, 404)
+        session['active_group_id'] = self.group.pk
+        session.save()
+        self.connection.generation += 1
+        self.connection.save()
+        self.assertEqual(self.client.post(url).status_code, 404)
+        self.connection.generation -= 1
+        self.connection.save()
+        self.client.post(self.url, {'generation': self.connection.generation, 'sync': 'disable'})
+        self.assertEqual(self.client.post(url).status_code, 404)
+        self.assertFalse(BookingContactSync.objects.exists())
+
+    def test_live_progress_counts_pages_without_exposing_checkpoint_or_restarting(self):
+        sync = self.enable()
+        url = reverse('booking:gmail_contact_sync_progress', args=[sync.pk, sync.generation])
+        self.assertContains(self.client.get(reverse('booking:drafts')), 'Waiting for the Booking worker')
+        self.mail = {str(i): self.metadata(['SENT'], i, To=self.contact.email) for i in range(12)}
+        self.pages = {'': {'messages': [{'id': key} for key in self.mail], 'nextPageToken': 'private-cursor'}}
+        sync = self.run_due()
+        status = self.client.get(url)
+        self.assertEqual(status.json()['state'], 'running')
+        self.assertTrue(status.json()['busy'])
+        self.assertEqual((status.json()['completed'], status.json()['total']), (0, 1))
+        self.assertIn('12 message checks', status.json()['label'])
+        for secret in ('private-cursor', self.contact.email, email_key(self.contact.email), self.connection.mailbox):
+            self.assertNotContains(status, secret)
+        self.assertEqual(self.client.post(url, HTTP_ACCEPT='application/json').json(), status.json())
+        self.assertEqual(BookingContactSync.objects.get().checkpoint, sync.checkpoint)
+        self.run_due()
+        self.assertEqual(self.client.get(url).json()['state'], 'idle')
+        self.assertEqual(BookingContactActivity.objects.get().gmail_at, self.now)
+
+    def test_address_progress_advances_across_worker_turns_and_stalls_are_visible(self):
+        sync = self.enable()
+        url = reverse('booking:gmail_contact_sync_progress', args=[sync.pk, sync.generation])
+        BookingContactSync.objects.filter(pk=sync.pk).update(next_run_at=self.now - timedelta(minutes=5))
+        self.assertIn('longer than usual', self.client.get(url).json()['label'])
+        self.run_due()
+        BookingContact.objects.bulk_create([BookingContact(group=self.group, name=f'Booker {i}',
+            email=f'booker{i}@example.org') for i in range(65)])
+        self.run_due()
+        status = self.client.get(url).json()
+        self.assertEqual((status['state'], status['completed'], status['total']), ('running', 65, 66))
+        self.run_due()
+        self.assertEqual(self.client.get(url).json()['state'], 'idle')
+        self.assertEqual(BookingContactActivity.objects.count(), 66)
+        self.assertFalse(any(self.contact.email in query for query in self.queries[1:]))
+
     def provider(self, url, **kwargs):
         parts = urlsplit(url)
         query = parse_qs(parts.query)
@@ -352,7 +443,13 @@ class ContactActivityTests(TestCase):
             process_batch()
         activity.refresh_from_db()
         self.assertTrue(activity.unread_inbox)
-        self.assertEqual(BookingContactSync.objects.get().error_code, 'google_transport')
+        sync = BookingContactSync.objects.get()
+        self.assertEqual(sync.error_code, 'google_transport')
+        url = reverse('booking:gmail_contact_sync_progress', args=[sync.pk, sync.generation])
+        self.assertEqual(self.client.get(url).json()['state'], 'error')
+        self.assertRedirects(self.client.post(url, {'source': 'settings'}), reverse('admin_home') + '#gmail-settings',
+            fetch_redirect_response=False)
+        self.assertEqual(BookingContactSync.objects.get().checkpoint, sync.checkpoint)
         self.run_due()
         self.assertEqual(len(self.queries), 2)
         activity.refresh_from_db()

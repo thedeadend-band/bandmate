@@ -20,6 +20,10 @@
 .campaign-panel input[type=checkbox] { width: 17px; height: 17px; vertical-align: middle; accent-color: var(--accent-blue); }
 .campaign-panel label, .campaign-panel summary, .campaign-panel input[type=checkbox] { cursor: pointer; }
 .campaign-panel button:disabled { opacity: .55; cursor: default; }
+#delete-campaign summary { font-weight: 600; }
+#delete-campaign p { margin: 12px 0; line-height: 1.5; }
+#delete-campaign label { display: flex; gap: 8px; }
+#delete-campaign input[type=checkbox] { flex-shrink: 0; }
 .campaign-panel #duplicate-warning, .campaign-panel #no-matches { margin: 12px 0 0; }
 .campaign-filters {
   display: grid;

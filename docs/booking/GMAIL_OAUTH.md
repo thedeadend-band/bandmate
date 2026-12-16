@@ -42,8 +42,20 @@ outstanding approvals, so finish queued work first.
 In **Settings → Gmail**, a site admin can choose **Enable contact sync** for the
 connected band. The regular Booking worker checks the mailbox about every ten
 minutes after completing a pass. Initial history runs in batches and can take
-longer. Settings shows the last completed sync and retry errors. This feature
-works independently of AI jobs and Gmail send permission.
+longer. This feature works independently of AI jobs and Gmail send permission.
+
+Once enabled, choose **Sync now** in **Settings → Gmail** or **Booking →
+Outreach**. Any band member can request a refresh from Outreach. The request
+makes the band's next incremental check due immediately. The Booking worker
+picks it up after other queued jobs. Repeated clicks do not start another pass.
+Retrying a partial scan resumes at the saved page when possible.
+
+Both pages show the last successful sync in your local time, queue status,
+errors and live progress. The bar counts distinct booking addresses, not
+messages. Each address batch advances once its last page is processed, so
+the message count can increase while the bar stays still. A message involving
+multiple batches can be checked more than once. If the queue is stalled, check
+that the regular `booking-worker.service` is running.
 
 BandMate searches for saved booking addresses and checks the actual From header
 on received mail and To, Cc and Bcc on sent mail. The worker reads address

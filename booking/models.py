@@ -252,6 +252,8 @@ class NamedRecord(BandRecord):
 
 
 class BookingLocation(NamedRecord):
+    deleted_at = models.DateTimeField(null=True, editable=False)
+
     class Type(models.TextChoices):
         VENUE = 'venue', 'Venue'
         EVENT = 'event', 'Event'
@@ -285,6 +287,8 @@ class BookingLocation(NamedRecord):
 
 
 class BookingContact(BandRecord):
+    deleted_at = models.DateTimeField(null=True, editable=False)
+
     class Preference(models.TextChoices):
         ARTIST_EMAIL = 'artist_email', 'Booking email'
         PUBLIC_EMAIL = 'public_email', 'Public email'
@@ -314,7 +318,8 @@ class BookingContact(BandRecord):
         related_name='contacts', blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['group', 'email'], condition=~models.Q(email=''), name='booking_contact_email')]
+        constraints = [models.UniqueConstraint(fields=['group', 'email'],
+            condition=models.Q(deleted_at__isnull=True) & ~models.Q(email=''), name='booking_contact_email')]
 
     def clean(self):
         self.email = self.email.strip().lower()
@@ -379,6 +384,8 @@ class Engagement(BandRecord):
 
 
 class BookingOpportunity(Engagement):
+    deleted_at = models.DateTimeField(null=True, editable=False)
+
     class Stage(models.TextChoices):
         DISCOVERED = 'discovered', 'Discovered'
         REVIEW = 'needs_review', 'Needs review'

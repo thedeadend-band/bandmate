@@ -8,12 +8,12 @@
 </div>
 {% for message in messages %}<p class="error-message" role="alert">{{ message }}</p>{% endfor %}
 <p>{{ gig.event_date|default:"Date pending" }} · {% if gig.cancelled_at %}<strong>CANCELLED</strong>{% else %}Confirmed{% endif %}</p>
-{% if gig.venue %}<p>Location · {% if can_view_booking %}<a href="{% url 'booking:location_detail' gig.venue_id %}">{{ gig.venue.name }}</a>{% else %}{{ gig.venue.name }}{% endif %}</p>{% endif %}
+{% if gig.venue %}<p>Location · {% if can_view_booking and not gig.venue.deleted_at %}<a href="{% url 'booking:location_detail' gig.venue_id %}">{{ gig.venue.name }}</a>{% else %}{{ gig.venue.name }}{% endif %}</p>{% endif %}
 {% if home_distance != None %}<p>{{ home_distance|floatformat:1 }} mi from home</p>{% endif %}
-{% if gig.contact %}<p>Contact · {% if can_view_booking %}<a href="{% url 'booking:contact_detail' gig.contact_id %}">{{ gig.contact.name }}</a>{% else %}{{ gig.contact.name }}{% endif %}</p>{% endif %}
+{% if gig.contact %}<p>Contact · {% if can_view_booking and not gig.contact.deleted_at %}<a href="{% url 'booking:contact_detail' gig.contact_id %}">{{ gig.contact.name }}</a>{% else %}{{ gig.contact.name }}{% endif %}</p>{% endif %}
 {% if gig.notes %}<div class="feature-prewrap">{{ gig.notes }}</div>{% endif %}
 {% if gig.expected_fee != None %}<p>Expected fee · {{ gig.expected_fee }} · {{ gig.fee_evidence }}</p>{% endif %}
-{% if gig.opportunity_id and can_view_booking %}
+{% if gig.opportunity_id and can_view_booking and not gig.opportunity.deleted_at %}
 <p><a href="{% url 'booking:record_detail' 'opportunities' gig.opportunity_id %}">View opportunity</a> · <a href="{% url 'booking:gig' gig.opportunity_id %}">Rehearsals and preparation</a></p>
 {% endif %}
 <h2>Calendar</h2>

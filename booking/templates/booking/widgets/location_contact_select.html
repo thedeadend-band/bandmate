@@ -1,0 +1,7 @@
+<div data-contact-picker>
+  <input hidden type="search" class="form-input" autocomplete="off" aria-label="Search contacts"
+         placeholder="Search contacts by name or email" aria-controls="{{ widget.attrs.id }}"
+         style="margin-bottom: 8px">
+  {% include "django/forms/widgets/select.html" %}
+  <small role="status"></small>
+</div>

@@ -3,9 +3,15 @@ from django import forms
 from django.utils import timezone
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
+from django.db.models.functions import Lower
 from .models import (BookingLocation, BookingContact, BookingContactLocation, BookingOpportunity, BookingFollowUp,
                      BookingSuppression, BookingArtistReference, BookingArtistGig, BookingManualOutreach)
 from .services.records import canonical_url, normalized
+
+
+class LocationBlacklistForm(forms.Form):
+    reason = forms.CharField(max_length=1000, widget=forms.Textarea(attrs={
+        'class': 'form-input', 'rows': 3, 'placeholder': 'Why should this location be excluded from outreach?'}))
 
 
 class ManualOutreachForm(forms.Form):
@@ -71,8 +77,21 @@ class ContactForm(RecordForm):
             self.initial['locations'] = self.instance.locations.filter(group=group, is_archived=False)
 
 
+class LocationContactSelect(forms.Select):
+    template_name = 'booking/widgets/location_contact_select.html'
+
+
+class LocationContactChoice(forms.ModelChoiceField):
+    widget = LocationContactSelect
+
+    def label_from_instance(self, contact):
+        return f'{contact.name} · {contact.email}' if contact.email else contact.name
+
+
 class LocationForm(RecordForm):
-    contact = forms.ModelChoiceField(queryset=BookingContact.objects.all(), required=False, label='Booking contact')
+    contact = LocationContactChoice(
+        queryset=BookingContact.objects.order_by(Lower('name'), Lower('email'), 'pk'),
+        required=False, label='Booking contact', empty_label='No booking contact')
 
     def __init__(self, *args, group, **kwargs):
         super().__init__(*args, group=group, **kwargs)

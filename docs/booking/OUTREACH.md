@@ -69,11 +69,26 @@ sent directly in Gmail. A matched send updates the campaign and counts against
 available capacity after sync. BandMate cannot throttle Gmail itself. Ordinary
 mail sent outside BandMate also uses Google's allowance.
 
-For an unsent campaign, open the campaign and expand **Delete campaign**.
-Confirm to delete the local copies and stop tracking. Gmail drafts remain in
-the mailbox. Check Gmail before deleting, because sync can lag or miss a match.
-An approved send, detected manual send, active job or uncertain export prevents
-deletion.
+For an unsent campaign, choose **Delete** in **Booking → Outreach → Email
+campaigns**, or expand **Delete campaign** on the campaign page. Confirmation
+cancels queued sends and draft exports, including sends waiting for the daily
+limit, and removes the local emails and tracking. Gmail drafts remain in the
+mailbox. Check Gmail Sent first because sync can lag or miss a match.
+Sent mail, including a matched manual send, and uncertain sends prevent
+deletion. If a worker is processing a message, refresh after it finishes.
+
+## Blacklist a location
+
+Open a location and choose **Blacklist location** under **Booking contact**.
+Enter the reason and select **Blacklist and block outreach**. BandMate hides
+the location and linked opportunities from normal results for this band,
+cancels pending sends and draft exports, and blocks future outreach. Other
+locations that share the same booking contact remain eligible. You cannot
+recall a message already handed to Gmail. Remove existing drafts in Gmail.
+
+Find the location and reason under **Booking → Preferences → Blacklist &
+opt-outs**. Restoring visibility keeps the outreach restriction in place.
+After renewed permission, resolve the contact restriction separately.
 
 ## Templates and drafts
 

@@ -1,0 +1,57 @@
+{% extends 'player/base.html' %}
+{% block title %}Delete {{ label }} · Booking{% endblock %}
+{% block content %}
+<div class="wiz-content feature-content">
+  {% if kind == 'locations' %}{% url 'booking:location_detail' record.pk as back %}
+  {% elif kind == 'contacts' %}{% url 'booking:contact_detail' record.pk as back %}
+  {% else %}{% url 'booking:record_detail' kind record.pk as back %}{% endif %}
+  <a class="back-link" href="{{ back }}">Back to {{ label }}</a>
+  <h1 class="page-title">Delete {{ label }}?</h1>
+  <section class="booking-panel">
+    <h2>{{ record.name }}</h2>
+    {% if kind == 'locations' %}<p>{{ record.get_location_type_display }}{% if record.city %} · {{ record.city }}{% endif %}</p>
+    {% elif kind == 'contacts' and record.email %}<p>{{ record.email }}</p>
+    {% elif kind == 'opportunities' %}<p>{{ record.venue.name }} · {{ record.event_date|date:"M j, Y"|default:"Date pending" }}</p>{% endif %}
+    {% if error %}<p class="error-message" role="alert">{{ error }}</p>{% endif %}
+    {% if blocked %}
+      <p><strong>This {{ label }} can’t be deleted yet.</strong></p>
+      {% if opportunities %}
+        <p>{% if kind == 'contacts' %}Assign a different booking contact at the linked locations first.{% else %}Move or delete these opportunities first.{% endif %}</p>
+        <ul class="feature-record-list">
+          {% for item in opportunities %}
+            <li><a href="{% url 'booking:record_detail' 'opportunities' item.pk %}">{{ item.name }}</a>
+            {% if kind == 'contacts' and item.venue_id %} · <a href="{% url 'booking:location_detail' item.venue_id %}">{{ item.venue.name }}</a>{% endif %}</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+      {% if gigs %}
+        <p>{% if kind == 'opportunities' %}This opportunity has a confirmed gig. Manage it from Gigs.{% elif kind == 'contacts' %}These gigs need a replacement contact at their locations.{% else %}These gigs still use this location. Update them in Gigs first.{% endif %}</p>
+        <ul class="feature-record-list">
+          {% for gig in gigs %}<li><a href="{{ gig.get_absolute_url }}">{{ gig.name }}</a> · {{ gig.event_date|date:"M j, Y" }}</li>{% endfor %}
+        </ul>
+      {% endif %}
+      {% if in_progress %}<p>Gmail is processing an email for this record. Wait for it to finish and try again.</p>{% endif %}
+    {% elif not error %}
+      {% if kind == 'locations' %}<p>Its booking contact and peers will stay in BandMate. Their links to this location will be removed.</p>
+      {% elif kind == 'contacts' %}
+        {% if locations %}
+          <p>{{ locations|length }} linked location{{ locations|length|pluralize }} will stay in BandMate without this booking contact.</p>
+          <ul class="feature-record-list">
+            {% for location in locations %}<li><a href="{% url 'booking:location_detail' location.pk %}">{{ location.name }}</a></li>{% endfor %}
+          </ul>
+        {% endif %}
+      {% else %}<p>Its location and contact will stay in BandMate. Its deadlines and reminders will leave the calendar.</p>{% endif %}
+      {% if unsent %}<p><strong>{{ unsent }} unsent email{{ unsent|pluralize }} will be cancelled.</strong></p>{% endif %}
+      <p>BandMate keeps an archived copy for history. Existing Gmail messages and drafts stay in Gmail.</p>
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="revision" value="{{ record.revision }}">
+        <div class="feature-actions">
+          <button class="btn btn-danger" type="submit" name="confirm" value="yes">Delete {{ label }}</button>
+          <a class="btn btn-secondary" href="{{ back }}">Cancel</a>
+        </div>
+      </form>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

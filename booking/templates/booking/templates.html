@@ -12,17 +12,23 @@
   {% if account %}
     <p>Choose one or more locations and prepare a separate email for each booking contact.</p>
     {% include "booking/campaign_mailbox.html" %}
+    {% if account.contact_sync %}
+      {% include 'booking/contact_sync.html' with sync=account.contact_sync source='outreach' %}
+    {% else %}
+      <p class="campaign-note">Gmail contact sync is off. {% if user.is_staff %}<a href="{% url 'admin_home' %}#gmail-settings">Enable contact sync in Settings</a>{% else %}Ask a site admin to enable it in Gmail settings.{% endif %}</p>
+    {% endif %}
   {% else %}
     <p>Connect Gmail to start an email campaign. {% if user.is_staff %}<a href="{% url 'admin_home' %}#gmail-settings">Open Gmail settings</a>{% else %}Ask a site admin to connect this band’s mailbox in Settings.{% endif %}</p>
   {% endif %}
   {% if campaigns %}
     <div class="feature-table-scroll">
       <table class="feature-table" aria-label="Email campaigns">
-        <thead><tr><th>Campaign</th><th>Created</th><th>Locations</th><th>Gmail drafts</th><th>Sent</th></tr></thead>
+        <thead><tr><th>Campaign</th><th>Created</th><th>Locations</th><th>Gmail drafts</th><th>Sent</th><th>Actions</th></tr></thead>
         <tbody>{% for campaign in campaigns %}
           <tr><td><a href="{% url 'booking:campaign' campaign.pk %}">{{ campaign.name }}</a></td>
             <td>{% local_timestamp campaign.created_at %}</td><td>{{ campaign.total }}</td>
-            <td>{{ campaign.saved }}</td><td>{{ campaign.sent }}</td></tr>
+            <td>{{ campaign.saved }}</td><td>{{ campaign.sent }}</td>
+            <td>{% if campaign.can_delete %}<a href="{% url 'booking:campaign' campaign.pk %}?delete=1#delete-campaign" aria-label="Delete {{ campaign.name }}">Delete</a>{% else %}—{% endif %}</td></tr>
         {% endfor %}</tbody>
       </table>
     </div>

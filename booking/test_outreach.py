@@ -161,14 +161,15 @@ class OutreachTests(TestCase):
             http.assert_not_called()
             self.assertEqual(BookingJob.objects.filter(status='pending', error_code='daily_send_limit').count(), 2)
             self.assertContains(self.client.get(url), 'Next check')
-            self.assertNotContains(self.client.get(url), 'Delete campaign')
-            self.client.post(url, {'action': 'delete', 'confirm': 'delete_draft_campaign'})
-            self.assertTrue(BookingCampaign.objects.exists())
+            self.assertContains(self.client.get(url), 'Delete campaign')
             for day in (1, 2):
                 with patch('django.utils.timezone.now', return_value=first.sent_at + timedelta(days=day, minutes=day)):
                     process_batch()
                     process_batch()
                     self.assertEqual(BookingOutreachMessage.objects.filter(status='sent').count(), day+1)
+                    self.assertNotContains(self.client.get(url), 'Delete campaign')
+                    self.client.post(url, {'action': 'delete', 'confirm': 'delete_draft_campaign'})
+                    self.assertTrue(BookingCampaign.objects.exists())
             self.assertEqual(sum(c.args[0].endswith('/messages/send') for c in http.call_args_list), 2)
 
     def test_campaign_limit_changes_and_uncertain_send_use_capacity(self):
@@ -184,6 +185,9 @@ class OutreachTests(TestCase):
             process_batch()
         self.assertEqual(BookingOutreachMessage.objects.filter(status='uncertain').count(), 1)
         self.assertEqual(BookingJob.objects.filter(error_code='daily_send_limit').count(), 1)
+        self.assertNotContains(self.client.get(url), 'Delete campaign')
+        self.client.post(url, {'action': 'delete', 'confirm': 'delete_draft_campaign'})
+        self.assertTrue(BookingJob.objects.filter(status='pending', error_code='daily_send_limit').exists())
         self.client.post(reverse('admin_home'), {'action': 'gmail_sending', 'gmail_daily_send_limit': 2})
         with patch('booking.services.mail_delivery.http_json', side_effect=self.http):
             process_batch()
@@ -196,7 +200,7 @@ class OutreachTests(TestCase):
         data = self.campaign_data(BookingLocation.objects.get(group=self.a), action='draft')
         url, approval = self.campaign_preview(data)
         self.client.post(url, approval)
-        self.assertNotContains(self.client.get(url), 'Delete campaign')
+        self.assertContains(self.client.get(url), 'Delete campaign')
         def gmail(endpoint, **kwargs):
             if endpoint.endswith('/drafts'):
                 return {'id': 'gmail-draft-id', 'message': {'threadId': 'draft-thread'}}
@@ -204,6 +208,52 @@ class OutreachTests(TestCase):
         with patch('booking.services.mail_delivery.http_json', side_effect=gmail):
             process_batch()
         return url, BookingDraft.objects.get().gmail_export
+
+    def test_delete_queued_campaign_cancels_only_its_unsent_messages(self):
+        url, approval = self.campaign_preview(self.campaign_data(self.campaign_location(),
+            self.campaign_location('River Fest', 'river@example.com')))
+        self.client.post(url, approval)
+        jobs = BookingJob.objects.filter(kind='gmail_send')
+        jobs.update(error_code='daily_send_limit', run_after=timezone.now()+timedelta(days=1))
+        self.assertContains(self.client.get(reverse('booking:drafts')), url + '?delete=1#delete-campaign')
+        self.assertContains(self.client.get(url, {'delete': '1'}), 'id="delete-campaign" open')
+        self.client.post(url, {'action': 'delete'})
+        self.assertEqual(jobs.filter(status='pending').count(), 2)
+        deletion = {'action': 'delete', 'confirm': 'delete_draft_campaign'}
+        first = jobs.first()
+        jobs.filter(pk=first.pk).update(status='processing')
+        self.assertNotContains(self.client.get(reverse('booking:drafts')), '?delete=1')
+        self.assertContains(self.client.post(url, deletion), 'Cannot delete')
+        self.assertEqual(jobs.filter(status='pending').count(), 1)
+        jobs.filter(pk=first.pk).update(status='pending')
+        other = self.approved()
+        self.assertEqual(self.client.post(url, deletion).status_code, 302)
+        self.assertFalse(BookingCampaign.objects.exists())
+        self.assertEqual(BookingOutreachMessage.objects.get().pk, other.pk)
+        self.assertEqual(jobs.filter(status='cancelled').count(), 2)
+        self.assertEqual(other.job.status, 'pending')
+        with patch('booking.services.mail_delivery.http_json', side_effect=self.http) as http:
+            process_batch()
+        self.assertEqual(sum(c.args[0].endswith('/messages/send') for c in http.call_args_list), 1)
+
+    def test_delete_pending_gmail_export_and_failed_send(self):
+        account = BookingGmailConnection.objects.filter(group=self.a)
+        account.update(granted_scopes=[GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE])
+        venue = BookingLocation.objects.get(group=self.a)
+        url, approval = self.campaign_preview(self.campaign_data(venue, action='draft'))
+        self.client.post(url, approval)
+        deletion = {'action': 'delete', 'confirm': 'delete_draft_campaign'}
+        self.assertEqual(self.client.post(url, deletion).status_code, 302)
+        self.assertTrue(BookingJob.objects.filter(kind='gmail_draft', status='cancelled').exists())
+        url, approval = self.campaign_preview(self.campaign_data(venue))
+        self.client.post(url, approval)
+        account.update(generation=2)
+        with patch('booking.services.mail_delivery.http_json') as http:
+            process_batch()
+            http.assert_not_called()
+        self.assertEqual(BookingOutreachMessage.objects.get().status, 'failed')
+        self.assertEqual(self.client.post(url, deletion).status_code, 302)
+        self.assertFalse(BookingCampaign.objects.exists())
 
     def test_delete_draft_only_campaign_does_not_delete_gmail_or_contacts(self):
         url, export = self.exported_campaign()
@@ -760,6 +810,91 @@ class OutreachTests(TestCase):
         with self.assertRaises(ValidationError):
             approve_send(self.a, self.manager, draft.pk, 2, fingerprint(snapshot(draft, f'band{self.a.pk}@example.com')), uuid.uuid4(), 99)
         self.assertFalse(BookingOutreachMessage.objects.exists())
+
+    def test_deleting_location_cancels_its_campaign_work_and_retains_history(self):
+        venue = self.campaign_location()
+        other = self.campaign_location('Park', 'park@example.org')
+        campaign, approval = self.campaign_preview(self.campaign_data(venue, other))
+        self.client.post(campaign, approval)
+        url = reverse('booking:record_delete', args=['locations', venue.pk])
+        self.assertContains(self.client.get(url), '1 unsent email will be cancelled')
+        self.assertEqual(self.client.post(url, {'confirm': 'yes', 'revision': 1}).status_code, 302)
+        self.assertEqual(BookingOutreachMessage.objects.get(draft__location=venue).job.status, 'cancelled')
+        with patch('booking.services.mail_delivery.http_json', side_effect=self.http):
+            process_batch()
+        self.assertEqual(BookingOutreachMessage.objects.get(draft__location=other).status, 'sent')
+        self.assertContains(self.client.get(campaign), 'Cancelled')
+        self.assertFalse(BookingSuppression.objects.exists())
+
+    def test_delete_opportunity_preserves_sent_mail_and_removes_followup_action(self):
+        message = self.sent()
+        opportunity = message.draft.opportunity
+        opportunity.refresh_from_db()
+        response = self.client.post(reverse('booking:record_delete', args=['opportunities', opportunity.pk]),
+            {'revision': opportunity.revision, 'confirm': 'yes'})
+        self.assertEqual(response.status_code, 302)
+        page = self.client.get(reverse('booking:message', args=[message.pk]))
+        self.assertContains(page, 'Deleted opportunity')
+        self.assertNotContains(page, 'Draft a reviewed follow-up')
+        self.assertEqual(BookingOutreachMessage.objects.get(pk=message.pk).status, 'sent')
+
+    def test_location_blacklist_requires_reason_and_blocks_only_this_location(self):
+        event = BookingOpportunity.objects.get(group=self.a)
+        venue = event.venue
+        other = BookingLocation.objects.create(group=self.a, name='Same promoter')
+        BookingContactLocation.objects.create(group=self.a, location=other, contact=event.contact)
+        url = reverse('booking:location_detail', args=[venue.pk])
+        block = {'action': 'blacklist', 'reason': 'No longer hosts bands'}
+        self.login(group=self.b)
+        self.assertEqual(self.client.post(url, block).status_code, 404)
+        self.login(self.editor)
+        self.assertContains(self.client.get(url), 'Blacklist location')
+        for reason in ('  ', 'a' * 1001):
+            self.assertTrue(self.client.post(url, dict(block, reason=reason)).context['blacklist_form'].errors)
+        self.assertFalse(BookingSuppression.objects.exists())
+        message = self.approved()
+        response = self.client.post(url, block, follow=True)
+        self.assertContains(response, 'Location blacklisted')
+        self.assertContains(response, block['reason'])
+        self.assertNotContains(response, 'Log outreach')
+        self.assertNotContains(response, 'mailto:')
+        entry = BookingSuppression.objects.get(group=self.a, kind='identity', value=str(venue.identity))
+        self.assertTrue(entry.active and entry.do_not_contact)
+        self.assertEqual(entry.created_by, self.editor)
+        self.assertContains(self.client.get(reverse('booking:suppressions')), venue.name)
+        self.assertNotContains(self.client.get(reverse('booking:locations')), venue.name)
+        opportunity = reverse('booking:record_detail', args=['opportunities', event.pk])
+        self.assertNotContains(self.client.get(opportunity), 'Create outreach draft')
+        self.assertEqual(self.client.post(opportunity, {'action': 'log_outreach'}).status_code, 400)
+        message.refresh_from_db()
+        self.assertEqual(message.status, 'cancelled')
+        self.assertEqual(message.job.status, 'cancelled')
+        with patch('booking.services.mail_delivery.http_json') as http:
+            process_batch()
+            http.assert_not_called()
+        with self.assertRaises(ValidationError):
+            self.draft()
+        self.client.post(reverse('booking:restore_suppression', args=[entry.pk]))
+        self.assertContains(self.client.get(url), 'Outreach blocked')
+        self.assertEqual([row.pk for row in self.client.get(reverse('booking:campaign_new')).context['locations']],
+            [other.pk])
+
+    def test_location_blacklist_stops_queued_send_and_gmail_export_and_stale_review(self):
+        BookingGmailConnection.objects.filter(group=self.a).update(granted_scopes=[GMAIL_READ_SCOPE, GMAIL_COMPOSE_SCOPE])
+        venue = BookingLocation.objects.get(group=self.a)
+        other = self.campaign_location()
+        stale, token = self.campaign_preview(self.campaign_data(venue))
+        for action in ('send', 'draft'):
+            url, approval = self.campaign_preview(self.campaign_data(venue, other, action=action))
+            self.assertEqual(self.client.post(url, approval).status_code, 302)
+        self.client.post(reverse('booking:location_detail', args=[venue.pk]),
+            {'action': 'blacklist', 'reason': 'Closed'})
+        self.assertEqual(BookingDraft.objects.filter(location=venue, status='cancelled').count(), 2)
+        self.assertEqual(BookingJob.objects.filter(status='cancelled', error_code='location_blacklisted').count(), 2)
+        self.assertEqual(BookingJob.objects.filter(status='pending').count(), 2)
+        self.assertContains(self.client.post(stale, token), 'Outreach blocked')
+        self.assertFalse(BookingOutreachMessage.objects.filter(draft__location=venue, status='approved').exists())
+        self.assertEqual(BookingOutreachMessage.objects.get(draft__location=other).status, 'approved')
 
     def test_suppression_after_approval_prevents_provider_calls(self):
         message = self.approved()

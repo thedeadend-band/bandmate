@@ -32,6 +32,20 @@ def fingerprint(value):
     return digest(json.dumps(value, sort_keys=True, separators=(',', ':')))
 
 
+def cancel_queued(group, drafts, reason):
+    """Cancel unclaimed deliveries under the band lock. Workers recheck restrictions on claimed jobs."""
+    sends = BookingOutreachMessage.objects.filter(group=group, draft__in=drafts, status='approved',
+        started_at__isnull=True, sent_at__isnull=True)
+    exports = BookingGmailDraft.objects.filter(group=group, draft__in=drafts, draft__status='gmail_pending')
+    jobs = BookingJob.objects.filter(group=group, status='pending').filter(
+        Q(kind='gmail_send', pk__in=sends.values('job_id')) |
+        Q(kind='gmail_draft', pk__in=exports.values('job_id')))
+    jobs.update(status='cancelled', error_code=reason, finished_at=timezone.now(), lease_until=None)
+    sends.filter(job__status='cancelled').update(status='cancelled', error_code=reason)
+    drafts.filter(Q(status='approved', outreach__status='cancelled') |
+                  Q(status='gmail_pending', gmail_export__job__status='cancelled')).update(status='cancelled')
+
+
 class OutreachDistanceError(ValidationError):
     """A recipient or venue is outside the configured radius or unmapped."""
 

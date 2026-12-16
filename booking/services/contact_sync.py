@@ -23,6 +23,32 @@ HEADERS = ('From', 'To', 'Cc', 'Bcc')
 DRAFT_HEADERS = ('X-BandMate-Draft', 'Message-ID', 'In-Reply-To', 'References')
 
 
+def sync_status(sync):
+    """Describe progress without exposing mailbox data from the checkpoint."""
+    cp = sync.checkpoint
+    now = timezone.now()
+    busy = sync.next_run_at <= now
+    total = cp.get('total', 0)
+    completed = cp.get('completed', 0)
+    if busy:
+        state = 'running' if 'started' in cp and total else 'queued'
+        if state == 'running':
+            checks = cp.get('messages', 0)
+            label = f"Syncing · {completed} of {total} addresses · {checks} message check{'s' if checks != 1 else ''}"
+        else:
+            label = 'Queued · Waiting for the Booking worker'
+        if now - sync.next_run_at > timedelta(minutes=3):
+            label += ' · Taking longer than usual. Check that the Booking worker is running.'
+    elif sync.error_code:
+        state = 'error'
+        label = f'Sync failed ({sync.error_code}). The worker will retry automatically.'
+    else:
+        state = 'idle'
+        label = 'Sync complete · Automatic sync every 10 minutes'
+    return {'state': state, 'busy': busy, 'label': label, 'synced_at': sync.synced_at,
+            'completed': completed, 'total': total}
+
+
 class ContactReader(GmailReadClient):
     def __init__(self, sync):
         self.sync = sync
@@ -139,7 +165,9 @@ def save_page(client, cp, batch, started, latest, unread, next_page, sent):
                 row.gmail_checked_at = started
                 row.unread_inbox = key in unread
                 row.save(update_fields=['gmail_checked_at', 'gmail_at', 'unread_inbox'])
-            cp = {'started': started.isoformat(), 'history': cp['history']}
+            cp['completed'] += len(batch)
+            for key in ('keys', 'latest', 'unread', 'page'):
+                cp.pop(key, None)
         BookingContactSync.objects.filter(pk=client.sync.pk).update(checkpoint=cp, error_code='')
         return cp
 
@@ -157,11 +185,17 @@ def refresh(sync):
     if 'started' not in cp:
         # No need to repeat searches in an unchanged mailbox. New addresses still
         # get their full history even if the mailbox history ID has not moved.
-        if history and cp.get('history') == history:
-            pending = [key for key in pending if key not in checked]
-        cp = {'started': started.isoformat(), 'history': history}
+        unchanged = bool(history and cp.get('history') == history)
+        cp = {'started': started.isoformat(), 'history': history, 'unchanged': unchanged}
+    if cp.get('unchanged'):
+        pending = [key for key in pending if key not in checked]
     if not set(cp.get('keys', [])) <= set(pending):
-        cp = {'started': started.isoformat(), 'history': cp['history']}
+        for key in ('keys', 'latest', 'unread', 'page'):
+            cp.pop(key, None)
+    cp.update(total=len(targets), completed=len(targets) - len(pending))
+    if pending:
+        BookingContactSync.objects.filter(pk=sync.pk, generation=sync.generation).update(
+            checkpoint=cp, error_code='', next_run_at=timezone.now())
 
     # Limit each worker turn. An incomplete page never clears a previous unread flag.
     remaining = 12
@@ -194,6 +228,7 @@ def refresh(sync):
                     continue  # Deleted between list and get.
                 raise
             collect(data, batch, latest, unread)
+            cp['messages'] = cp.get('messages', 0) + 1
             if tracking and 'SENT' in data.get('labelIds', []):
                 sent.append((item['id'], data))
         token = page.get('nextPageToken')

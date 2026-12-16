@@ -1,11 +1,12 @@
 from datetime import date
 from unittest.mock import patch
 from django.contrib.auth.models import User
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from player.models import Group, GroupMembership
-from .models import BookingArtistReference, BookingContact, BookingContactLocation, BookingEmailTemplate, BookingLocation, BookingOpportunity, BookingMembershipRole, BookingSettings
+from .models import (BookingArtistReference, BookingContact, BookingContactLocation, BookingEmailTemplate,
+    BookingFollowUp, BookingGig, BookingLocation, BookingOpportunity, BookingMembershipRole, BookingSettings)
 from .services.jobs import process_batch
 
 
@@ -18,6 +19,103 @@ class ContactLocationTests(TestCase):
         self.role = BookingMembershipRole.objects.create(membership=self.membership, role='booking_manager')
         BookingSettings.objects.create(group=self.band, enabled=True)
         self.client.force_login(self.manager)
+
+    def test_location_contact_search_is_band_scoped_and_preserves_selection(self):
+        current = BookingContact.objects.create(group=self.band, name='Zoe', email='zoe@example.org')
+        other = BookingContact.objects.create(group=self.band, name='alex', email='alex@example.org')
+        BookingContact.objects.create(group=self.band, name='Archived buyer', is_archived=True)
+        foreign = BookingContact.objects.create(group=self.other, name='Unrelated buyer')
+        venue = BookingLocation.objects.create(group=self.band, name='Live room')
+        BookingContactLocation.objects.create(group=self.band, contact=current, location=venue)
+        edit = reverse('booking:record_edit', args=['locations', venue.pk])
+        for url in [reverse('booking:record_new', args=['locations']), edit]:
+            page = self.client.get(url)
+            self.assertContains(page, 'aria-controls="id_contact"')
+            self.assertContains(page, 'booking/location_contact.js')
+            self.assertNotContains(page, 'Archived buyer')
+            self.assertNotContains(page, 'Unrelated buyer')
+            self.assertLess(page.content.index(b'alex@example.org'), page.content.index(b'zoe@example.org'))
+        self.assertContains(page, f'<option value="{current.pk}" selected>Zoe · zoe@example.org</option>')
+        data = {'name': venue.name, 'location_type': 'venue', 'revision': venue.revision}
+        self.assertContains(self.client.post(edit, {**data, 'contact': foreign.pk}), 'Select a valid choice')
+        self.assertEqual(venue.contacts.get(), current)
+        self.assertEqual(self.client.post(edit, {**data, 'contact': other.pk}).status_code, 302)
+        self.assertEqual(venue.contacts.get(), other)
+
+    def test_delete_contact_detaches_locations_and_releases_email(self):
+        contact = BookingContact.objects.create(group=self.band, name='Former buyer', email='jules@example.org')
+        venue = BookingLocation.objects.create(group=self.band, name='Live room')
+        BookingContactLocation.objects.create(group=self.band, contact=contact, location=venue)
+        detail = reverse('booking:contact_detail', args=[contact.pk])
+        url = reverse('booking:record_delete', args=['contacts', contact.pk])
+        self.assertContains(self.client.get(detail), url)
+        self.assertContains(self.client.get(url), 'Live room')
+        self.assertEqual(self.client.post(url, {}).status_code, 400)
+        self.assertEqual(self.client.post(url, {'confirm': 'yes', 'revision': 0}).status_code, 409)
+        self.assertTrue(contact.locations.exists())
+        data = {'confirm': 'yes', 'revision': contact.revision}
+        self.assertRedirects(self.client.post(url, data), reverse('booking:contacts'))
+        self.assertFalse(venue.contacts.exists())
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        self.assertEqual(self.client.post(url, data).status_code, 404)
+        self.assertNotContains(self.client.get(reverse('booking:contacts')), 'Former buyer')
+        self.assertEqual(self.client.post(reverse('booking:contact_new'), {
+            'name': 'New buyer', 'email': contact.email, 'locations': [venue.pk]}).status_code, 302)
+        self.assertEqual(venue.contacts.get().name, 'New buyer')
+
+    def test_delete_location_unlinks_contact_and_peer_and_requires_band_and_csrf(self):
+        venue = BookingLocation.objects.create(group=self.band, name='Unused stage', latitude=47, longitude=-122)
+        contact = BookingContact.objects.create(group=self.band, name='Booker')
+        BookingContactLocation.objects.create(group=self.band, contact=contact, location=venue)
+        peer = BookingArtistReference.objects.create(group=self.band, name='The Keys')
+        peer.locations.add(venue)
+        other = BookingLocation.objects.create(group=self.other, name='Private')
+        url = reverse('booking:record_delete', args=['locations', venue.pk])
+        data = {'confirm': 'yes', 'revision': venue.revision}
+        self.assertContains(self.client.get(reverse('booking:location_detail', args=[venue.pk])), 'Delete location')
+        csrf = Client(enforce_csrf_checks=True)
+        csrf.force_login(self.manager)
+        self.assertEqual(csrf.post(url, data).status_code, 403)
+        for kind, pk in [('locations', other.pk), ('artists', peer.pk), ('gigs', venue.pk)]:
+            forbidden = reverse('booking:record_delete', args=[kind, pk])
+            self.assertEqual(self.client.get(forbidden).status_code, 404)
+            self.assertEqual(self.client.post(forbidden, data).status_code, 404)
+        self.assertRedirects(self.client.post(url, data), reverse('booking:locations'))
+        self.assertFalse(contact.locations.exists())
+        self.assertFalse(peer.locations.exists())
+        self.assertFalse(self.client.get(reverse('booking:locations')).context['map_locations'])
+        self.assertFalse(BookingLocation.objects.get(pk=other.pk).is_archived)
+
+    def test_required_links_block_deletion_until_dependencies_are_removed(self):
+        venue = BookingLocation.objects.create(group=self.band, name='Community park')
+        contact = BookingContact.objects.create(group=self.band, name='Booker')
+        BookingContactLocation.objects.create(group=self.band, contact=contact, location=venue)
+        fields = dict(group=self.band, venue=venue, contact=contact, event_year=2027, event_date=date(2027, 7, 4))
+        event = BookingOpportunity.objects.create(name='July concert', **fields)
+        reminder = BookingFollowUp.objects.create(group=self.band, opportunity=event, due_date=date(2027, 3, 1))
+        def url(kind, row):
+            return reverse('booking:record_delete', args=[kind, row.pk])
+        data = {'confirm': 'yes', 'revision': 1}
+        for kind, row in [('locations', venue), ('contacts', contact)]:
+            self.assertContains(self.client.post(url(kind, row), data), 'July concert', status_code=409)
+        detail = reverse('booking:record_detail', args=['opportunities', event.pk])
+        self.assertContains(self.client.get(detail), 'Delete opportunity')
+        gig = BookingGig.objects.create(opportunity=event, name='Booked show', **fields)
+        for kind, row in [('opportunities', event), ('locations', venue), ('contacts', contact)]:
+            self.assertContains(self.client.post(url(kind, row), data), gig.get_absolute_url(), status_code=409)
+        from django.utils import timezone
+        gig.cancelled_at = timezone.now()
+        gig.save()
+        self.assertRedirects(self.client.post(url('opportunities', event), data),
+            reverse('booking:directory', args=['opportunities']))
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        self.assertEqual(self.client.post(reverse('booking:complete_followup', args=[reminder.pk])).status_code, 404)
+        self.assertTrue(venue.contacts.filter(pk=contact.pk).exists())
+        self.assertEqual(self.client.post(url('locations', venue), data).status_code, 302)
+        self.assertEqual(self.client.post(url('contacts', contact), data).status_code, 302)
+        page = self.client.get(gig.get_absolute_url())
+        self.assertContains(page, 'CANCELLED')
+        self.assertNotContains(page, detail)
 
     def test_contact_can_replace_multiple_locations_and_rejects_foreign_ids(self):
         first = BookingLocation.objects.create(group=self.band, name='Venue')

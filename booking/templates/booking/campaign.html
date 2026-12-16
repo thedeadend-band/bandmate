@@ -31,12 +31,13 @@
           <tbody>
           {% for draft in drafts %}
             <tr>
-              {% if available %}<td>{% if draft.status == 'draft' %}<input type="checkbox" name="drafts" value="{{ draft.pk }}" aria-label="Select {{ draft.location.name }}">{% endif %}</td>{% endif %}
+              {% if available %}<td>{% if draft.status == 'draft' and not draft.location_blocked %}<input type="checkbox" name="drafts" value="{{ draft.pk }}" aria-label="Select {{ draft.location.name }}">{% endif %}</td>{% endif %}
               <td>{{ draft.location.name }}</td><td>{{ draft.to }}</td>
               <td><a href="{% url 'booking:draft' draft.pk %}">{{ draft.subject }}</a></td>
               <td>
                 {% if draft.outreach %}<a href="{% url 'booking:message' draft.outreach.pk %}">{% if draft.outreach.status == 'approved' %}Queued{% else %}{{ draft.outreach.status|capfirst }}{% endif %}</a>
                   {% if draft.outreach.status == 'approved' and draft.outreach.job.error_code == 'daily_send_limit' %}<small>Daily limit · Next check {% local_timestamp draft.outreach.job.run_after %}</small>{% endif %}
+                {% elif draft.status == 'draft' and draft.location_blocked %}Outreach blocked
                 {% elif draft.status == 'draft' %}Awaiting review
                 {% elif draft.status == 'gmail_pending' %}Queued
                 {% elif draft.status == 'gmail_creating' %}Saving to Gmail
@@ -55,15 +56,18 @@
     </form>
   </section>
   {% if can_delete %}
-    <details class="booking-panel campaign-panel">
+    <details class="booking-panel campaign-panel" id="delete-campaign" {% if request.GET.delete == '1' or request.POST.action == 'delete' %}open{% endif %}>
       <summary>Delete campaign</summary>
       <form method="post" action="{% url 'booking:campaign' campaign.pk %}">
         {% csrf_token %}
-        <p>Deleting this campaign removes its copies and tracking from BandMate. The drafts in Gmail are untouched. Check Gmail Sent first if you sent a draft recently.</p>
+        <p>Deleting this campaign cancels all queued work and permanently removes its emails and tracking from BandMate.</p>
+        {% if campaign.delivery == 'draft' %}<p>Gmail drafts stay in your mailbox. Check Gmail Sent first if you sent a draft recently.</p>{% endif %}
         <label><input type="checkbox" name="confirm" value="delete_draft_campaign" required> Delete {{ campaign.name }} from BandMate.</label>
         <div class="feature-actions"><button class="btn btn-danger" name="action" value="delete">Confirm deletion</button></div>
       </form>
     </details>
+  {% else %}
+    <p class="campaign-note">Campaigns with sent emails or unconfirmed sends cannot be deleted. If a job is running, refresh after it finishes.</p>
   {% endif %}
 </div>
 {% endblock %}

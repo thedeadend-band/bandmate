@@ -15,10 +15,13 @@
       <span class="location-type">{{ record.get_location_type_display }}</span>
     </div>
     {% if can_edit %}
-    <a class="btn btn-add" href="{{ edit_url }}">
-      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16 13-13 4 4-13 13-5 1zM14 6l4 4"/></svg>
-      Edit location
-    </a>
+    <div class="location-actions">
+      <a class="btn btn-add" href="{{ edit_url }}">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16 13-13 4 4-13 13-5 1zM14 6l4 4"/></svg>
+        Edit location
+      </a>
+      <a class="btn btn-secondary" href="{% url 'booking:record_delete' kind record.pk %}">Delete location</a>
+    </div>
     {% endif %}
     <div class="location-address">
       {% if address %}<span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></svg>{{ address }}</span>{% endif %}
@@ -26,8 +29,13 @@
     </div>
   </header>
   {% if record.is_archived %}<p role="status">This source record was merged and is archived.</p>{% endif %}
-  {% if blocked %}<p role="status">Blacklisted: hidden from ordinary results and blocked from discovery.</p>{% endif %}
-  {% if no_contact %}<p role="status">Outreach is suppressed. Restoring visibility alone does not clear an opt-out.</p>{% endif %}
+  {% if no_contact %}
+    <div class="booking-panel" role="status">
+      <strong>{% if blocked %}Location blacklisted · {% endif %}Outreach blocked</strong>
+      {% if restriction %}<p class="feature-prewrap">{{ restriction.reason }}</p>{% endif %}
+      <a href="{% url 'booking:suppressions' %}{% if restriction %}#restriction-{{ restriction.pk }}{% endif %}">Manage blacklist &amp; opt-outs</a>
+    </div>
+  {% endif %}
 
   <div class="location-layout">
     <div class="location-info">
@@ -53,6 +61,18 @@
           {% endif %}
         {% else %}
           <p>No booking contact linked.{% if can_edit %} <a href="{{ edit_url }}#id_contact">Assign a contact</a>{% endif %}</p>
+        {% endif %}
+        {% if can_edit and not blocked %}
+          <details id="blacklist-location" {% if blacklist_form.errors %}open{% endif %}>
+            <summary class="btn btn-secondary">Blacklist location</summary>
+            <form method="post" action="#blacklist-location" class="wiz-form">
+              {% csrf_token %}
+              <p>Hide {{ record.name }} and its opportunities, cancel queued outreach, and block future outreach for this location. Other locations sharing the contact are unaffected.</p>
+              <p>Gmail drafts already created must be removed in Gmail. Restoring visibility keeps outreach blocked until the restriction is resolved.</p>
+              {% include "player/feature_form_fields.html" with form=blacklist_form %}
+              <button class="btn btn-danger" name="action" value="blacklist">Blacklist and block outreach</button>
+            </form>
+          </details>
         {% endif %}
       </section>
       {% if record.notes %}

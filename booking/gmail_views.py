@@ -7,19 +7,22 @@ from django.contrib.auth.decorators import login_required
 from django.core.validators import validate_email
 from django.db import transaction
 from django.db.models import F
-from django.http import HttpResponseBadRequest
-from django.shortcuts import redirect
+from django.http import HttpResponseBadRequest, JsonResponse
+from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
-from django.views.decorators.http import require_POST, require_GET
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST, require_GET, require_http_methods
 from bandmate.credential_vault import seal, unseal, VaultUnavailable
 from calendar_integrations.models import CalendarGoogleAccount, GroupCalendarRole
 from calendar_integrations.services.google import ProviderError
 from player.group_permissions import audit, role_for
 from .connection_views import manager
+from .permissions import require_booking
 from .models import GmailOAuthState, BookingGmailConnection, BookingSettings, BookingContactSync
 from .services.contact_activity import clear_contact_sync
+from .services.contact_sync import sync_status
 from .services.records import lock_band
 from .services.connections import exchange_gmail_code, gmail_profile, gmail_configured, GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE, GMAIL_COMPOSE_SCOPE
 
@@ -159,6 +162,38 @@ def contact_sync(request):
         return HttpResponseBadRequest('Choose whether to sync Gmail contact activity.')
     audit(group, request.user, 'booking.gmail.contact_sync_' + action, connection.pk)
     return redirect(reverse('admin_home') + '#gmail-settings')
+
+
+@login_required
+@never_cache
+@require_http_methods(['GET', 'POST'])
+@transaction.atomic
+def contact_sync_progress(request, sync_id, generation):
+    """Members can refresh an existing admin-approved sync, never grant access."""
+    group = request.active_group
+    if request.method == 'POST' and group:
+        lock_band(group)
+    require_booking(request.user, group)
+    sync = get_object_or_404(BookingContactSync.objects.select_related('connection'),
+        pk=sync_id, generation=generation, connection__group=group,
+        connection__generation=generation, connection__is_connected=True)
+    if GMAIL_READ_SCOPE not in sync.connection.granted_scopes:
+        return HttpResponseBadRequest('Gmail read access is required.')
+    if request.method == 'POST':
+        now = timezone.now()
+        if sync.next_run_at > now:
+            # Force an incremental check even if Gmail reports the same history ID.
+            # Keep any partially processed page when retrying after an error.
+            if 'started' not in sync.checkpoint:
+                sync.checkpoint = {}
+            sync.next_run_at, sync.error_code = now, ''
+            sync.save(update_fields=['checkpoint', 'next_run_at', 'error_code'])
+            audit(group, request.user, 'booking.gmail.contact_sync_requested', sync.connection_id)
+        if request.headers.get('Accept') != 'application/json':
+            if request.POST.get('source') == 'settings':
+                return redirect(reverse('admin_home') + '#gmail-settings')
+            return redirect(reverse('booking:drafts') + '#campaigns')
+    return JsonResponse(sync_status(sync))
 
 
 @login_required

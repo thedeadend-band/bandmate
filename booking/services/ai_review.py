@@ -29,6 +29,8 @@ def proposal_is_blocked(index, fields, source=''):
 
 def matched_record(model, group, data):
     rows = model.objects.filter(group=group)
+    if model in (BookingLocation, BookingContact, BookingOpportunity):
+        rows = rows.filter(deleted_at__isnull=True)
     names = Q(name__iexact=data['name'])
     if model is BookingContact:
         if data.get('email'):

@@ -31,6 +31,7 @@
   margin: 10px 0 var(--space);
 }
 .location-heading .btn-add { gap: 8px; color: var(--bg-primary); font-weight: 800; }
+.location-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .location-title, .location-address, .location-links, .location-map-footer {
   display: flex;
   flex-wrap: wrap;
@@ -86,6 +87,11 @@
 }
 .location-info p, .location-related p, .location-unmapped p { color: var(--muted); }
 .location-info p a { margin-left: 5px; }
+#blacklist-location { margin-top: 14px; }
+#blacklist-location summary { cursor: pointer; }
+#blacklist-location form { margin-top: 12px; }
+#blacklist-location p { margin-bottom: 12px; }
+#blacklist-location textarea { min-height: 5em; resize: vertical; }
 .location-contact { display: inline-block; margin-bottom: 3px; }
 .location-links:not(:empty) { margin-top: 8px; font-size: .9rem; }
 .location-facts > div {
@@ -165,7 +171,8 @@
   .location-page a.back-link { grid-column: 1; grid-row: 1; }
   .location-heading { display: contents; }
   .location-title { grid-column: 1 / -1; margin: 16px 0 10px; gap: 8px; }
-  .location-heading .btn-add { grid-column: 2; grid-row: 1; padding: 8px 10px; font-size: .8rem; }
+  .location-actions { grid-column: 1 / -1; margin-bottom: 12px; }
+  .location-actions .btn { padding: 8px 10px; font-size: .8rem; }
   .location-address { flex-direction: column; align-items: flex-start; margin-bottom: 18px; }
   .location-layout { grid-template-columns: minmax(0, 1fr); }
   .location-map { grid-row: 1; grid-column: 1; }

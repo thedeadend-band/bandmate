@@ -4,6 +4,9 @@
 {% block content %}<div class="wiz-content feature-content">
 <h1 class="page-title">{{ title|capfirst }}</h1>
 <form method="post" class="wiz-form">{% csrf_token %}{% include "player/feature_form_fields.html" %}
+{% if kind == 'locations' %}
+<script defer src="{% static 'booking/location_contact.js' %}"></script>
+{% endif %}
 {% if kind == 'opportunities' or kind == 'gigs' %}
 <p data-opportunity-contact>Booking contact is selected from the location.</p>
 {{ location_contacts|json_script:"booking-location-contacts" }}

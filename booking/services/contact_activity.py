@@ -69,6 +69,8 @@ def attach_activity(group, rows, kind, *, include_history=False):
             by_venue[row.venue_id].append(row)
     field = {'locations': 'location_id', 'contacts': 'contact_id', 'opportunities': 'opportunity_id'}[kind]
     entries = manual_history(group, rows, kind)
+    if include_history and kind == 'locations':
+        entries = entries.select_related('opportunity')
     if not include_history:
         entries = entries.only(field, 'location_id', 'contacted_on', 'zone', 'channel')
     for entry in entries.iterator():

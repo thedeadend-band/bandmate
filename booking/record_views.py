@@ -16,13 +16,15 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from player.group_permissions import audit
 from .permissions import require_booking
-from .models import (BookingArtistGig, BookingContact, BookingLocation, BookingSettings, BookingMembershipRole,
+from .models import (BookingArtistGig, BookingContact, BookingDraft, BookingLocation, BookingSettings, BookingMembershipRole,
     BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression, BookingManualOutreach)
-from .record_forms import FORMS, FollowUpForm, ManualOutreachForm, SuppressionForm
+from .record_forms import FORMS, FollowUpForm, LocationBlacklistForm, ManualOutreachForm, SuppressionForm
+from .services.outreach import cancel_queued
+from .services import record_deletion
 from .services.contact_activity import attach_activity, manual_history
 from .services.directory import LINK_COLUMNS, attach_contact_channels, contact_links, sort_directory
 from .services.geography import distance_filter, location_map_data, record_distance
-from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band
+from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band, remember_aliases
 
 
 def record_model(kind):
@@ -148,7 +150,7 @@ def edit_record(request, kind, record_id=None):
         original_id = request.GET['from']
         if not original_id.isdigit():
             raise Http404
-        original = get_object_or_404(BookingOpportunity, pk=original_id, group=request.active_group)
+        original = get_object_or_404(BookingOpportunity, pk=original_id, group=request.active_group, is_archived=False)
         initial.update({field: getattr(original, field) for field in ['name', 'venue', 'priority']})
         # Deliberately do not copy last year's event/application/deadline dates.
     form = FORMS[kind](request.POST if request.method == 'POST' else None, instance=record, group=request.active_group, initial=initial)
@@ -241,6 +243,8 @@ def update_manual_outreach(request, kind, record_id, form):
         audit(group, request.user, 'booking.manual_outreach.removed', record.identity, previous=entry.identity)
         entry.delete()
     elif action == 'log_outreach':
+        if SuppressionIndex(group).blocked(record, sending=True):
+            return HttpResponseBadRequest('Outreach is blocked for this record.')
         if not form.is_valid():
             return None
         if kind == 'locations':
@@ -264,9 +268,27 @@ def update_manual_outreach(request, kind, record_id, form):
 def record_detail(request, kind, record_id):
     role = require_booking(request.user, request.active_group)
     manual_form = None
+    blacklist_form = None
+    blacklisting = kind == 'locations' and request.method == 'POST' and request.POST.get('action') == 'blacklist'
+    if kind == 'locations':
+        blacklist_form = LocationBlacklistForm(request.POST if blacklisting else None)
+        if blacklisting and blacklist_form.is_valid():
+            with transaction.atomic():
+                group = request.active_group
+                lock_band(group)
+                require_booking(request.user, group, [BookingMembershipRole.Role.MANAGER])
+                location = get_object_or_404(BookingLocation, group=group, pk=record_id, is_archived=False)
+                remember_aliases(location)
+                save_suppression(group, request.user, BookingSuppression.Kind.IDENTITY,
+                    str(location.identity), blacklist_form.cleaned_data['reason'], True)
+                drafts = BookingDraft.objects.filter(group=group).filter(
+                    Q(location=location) | Q(opportunity__venue=location))
+                cancel_queued(group, drafts, 'location_blacklisted')
+            return redirect('booking:location_detail', record_id=record_id)
     if kind in ('locations', 'opportunities'):
-        manual_form = ManualOutreachForm(request.POST if request.method == 'POST' else None)
-        if request.method == 'POST':
+        posting = request.method == 'POST' and not blacklisting
+        manual_form = ManualOutreachForm(request.POST if posting else None)
+        if posting:
             result = update_manual_outreach(request, kind, record_id, manual_form)
             if result is not None:
                 return result
@@ -275,9 +297,10 @@ def record_detail(request, kind, record_id):
     from .services.imports import purge_messages
     purge_messages(request.active_group, expired_only=True)
     record = get_object_or_404(record_model(kind), pk=record_id, group=request.active_group)
+    if getattr(record, 'deleted_at', None):
+        raise Http404
     index = SuppressionIndex(request.active_group)
     related = [(field.replace('_', ' ').title(), getattr(record, field)) for field in ['venue', 'contact', 'artist'] if getattr(record, field + '_id', None)] if kind != 'opportunities' else []
-    from .models import BookingDraft
     evidence = BookingEvidence.objects.filter(group=request.active_group, record_identity=record.identity).order_by('-created_at')
     links = []
     if kind in ('artists', 'locations'):
@@ -289,10 +312,14 @@ def record_detail(request, kind, record_id):
     details = location_details(record, index, evidence) if kind == 'locations' else {}
     if kind == 'locations':
         record.booking_contact = details['contact']
+        details['blacklist_form'] = blacklist_form
+        if index.blocked(record, sending=True):
+            details['restriction'] = BookingSuppression.objects.filter(group=request.active_group,
+                kind='identity', value=str(record.identity)).filter(Q(active=True) | Q(do_not_contact=True)).first()
     if kind in ('locations', 'contacts', 'opportunities'):
         attach_activity(request.active_group, [record], kind, include_history=manual_form is not None)
     return render(request, template, {'nav_active': 'booking', 'kind': kind, 'record': record,
-        'related': related, 'manual_form': manual_form,
+        'related': related, 'manual_form': manual_form, 'delete_label': record_deletion.LABELS.get(kind),
         'locations': record.locations.filter(group=request.active_group, is_archived=False)
             if kind == 'contacts' else [],
         **details,
@@ -303,6 +330,37 @@ def record_detail(request, kind, record_id):
         'evidence': evidence, 'imported_links': links, 'home_distance': record_distance(config, record),
         'followups': BookingFollowUp.objects.filter(group=request.active_group, opportunity=record).order_by('due_date') if kind == 'opportunities' else [],
         'followup_form': FollowUpForm(), 'merge_targets': record_model(kind).objects.filter(group=request.active_group, is_archived=False).exclude(pk=record.pk).order_by('name')[:200]})
+
+
+@login_required
+@require_http_methods(['GET', 'POST'])
+@transaction.atomic
+def delete_record(request, kind, record_id):
+    if kind not in record_deletion.LABELS:
+        raise Http404
+    group = request.active_group
+    posting = request.method == 'POST'
+    require_booking(request.user, group, EDIT_ROLES)
+    if posting:
+        lock_band(group)
+        require_booking(request.user, group, EDIT_ROLES)
+    record = get_object_or_404(record_model(kind), group=group, pk=record_id, is_archived=False)
+    impact = record_deletion.deletion_impact(record, kind)
+    blocked = bool(impact['opportunities'] or impact['gigs'] or impact['in_progress'])
+    error = ''
+    if posting:
+        if request.POST.get('confirm') != 'yes':
+            return HttpResponseBadRequest('Confirm deletion first.')
+        if request.POST.get('revision') != str(record.revision):
+            error = 'This record changed. Review it again before deleting.'
+        elif not blocked:
+            record_deletion.delete_record(record, kind, request.user)
+            if kind in ('contacts', 'locations'):
+                return redirect('booking:' + kind)
+            return redirect('booking:directory', kind=kind)
+    return render(request, 'booking/record_delete.html', {'nav_active': 'booking', 'record': record,
+        'kind': kind, 'label': record_deletion.LABELS[kind], 'blocked': blocked, 'error': error,
+        **impact}, status=409 if posting else 200)
 
 
 @login_required
@@ -326,13 +384,13 @@ def merge(request, kind, record_id):
 @require_POST
 def followup(request, record_id):
     require_booking(request.user, request.active_group, EDIT_ROLES)
-    opportunity = get_object_or_404(BookingOpportunity, group=request.active_group, pk=record_id, is_archived=False)
     form = FollowUpForm(request.POST)
     if not form.is_valid():
         return HttpResponseBadRequest('Provide a valid reminder date and note.')
     with transaction.atomic():
         lock_band(request.active_group)
         require_booking(request.user, request.active_group, EDIT_ROLES)
+        opportunity = get_object_or_404(BookingOpportunity, group=request.active_group, pk=record_id, is_archived=False)
         reminder = form.save(commit=False)
         reminder.group, reminder.opportunity = request.active_group, opportunity
         reminder.save()
@@ -347,11 +405,21 @@ def complete_followup(request, reminder_id):
     with transaction.atomic():
         lock_band(request.active_group)
         require_booking(request.user, request.active_group, EDIT_ROLES)
-        reminder = get_object_or_404(BookingFollowUp, group=request.active_group, pk=reminder_id)
+        reminder = get_object_or_404(BookingFollowUp, group=request.active_group, pk=reminder_id,
+            opportunity__group=request.active_group, opportunity__is_archived=False)
         reminder.completed = True
         reminder.save(update_fields=['completed', 'updated_at'])
         audit(request.active_group, request.user, 'booking.reminder.completed', reminder.pk)
     return redirect('booking:record_detail', kind='opportunities', record_id=reminder.opportunity_id)
+
+
+def save_suppression(group, user, kind, value, reason, do_not_contact):
+    row, _ = BookingSuppression.objects.get_or_create(group=group, kind=kind, value=value, defaults={'reason': reason})
+    row.active, row.reason, row.created_by = True, reason, user
+    row.do_not_contact = row.do_not_contact or do_not_contact
+    row.resolved_at = None
+    row.save()
+    audit(group, user, 'booking.suppression.created', row.pk)
 
 
 @login_required
@@ -367,14 +435,17 @@ def suppressions(request):
             data = form.cleaned_data
             if data['kind'] == 'identity' and not any(model.objects.filter(group=request.active_group, identity=data['value']).exists() for model in RECORDS.values()):
                 raise Http404
-            row, _ = BookingSuppression.objects.get_or_create(group=request.active_group, kind=data['kind'], value=data['value'], defaults={'reason': data['reason']})
-            row.active, row.reason, row.created_by = True, data['reason'], request.user
-            row.do_not_contact = row.do_not_contact or data['do_not_contact']
-            row.save()
-            audit(request.active_group, request.user, 'booking.suppression.created', row.pk)
+            save_suppression(request.active_group, request.user, **data)
         return redirect('booking:suppressions')
+    entries = list(BookingSuppression.objects.filter(group=request.active_group).order_by('-created_at'))
+    identities = [row.value for row in entries if row.kind == 'identity']
+    locations = {str(row.identity): row for row in BookingLocation.objects.filter(
+        group=request.active_group, identity__in=identities).only('identity', 'name', 'deleted_at')}
+    for entry in entries:
+        if entry.kind == 'identity':
+            entry.location = locations.get(entry.value)
     return render(request, 'booking/suppressions.html', {'nav_active': 'booking', 'form': form,
-        'entries': BookingSuppression.objects.filter(group=request.active_group).order_by('-created_at')})
+        'entries': entries})
 
 
 @login_required

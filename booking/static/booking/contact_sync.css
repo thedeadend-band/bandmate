@@ -1,0 +1,31 @@
+.gmail-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  margin: 14px 0 18px;
+  padding: 14px 16px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.gmail-sync-info {
+  display: grid;
+  flex: 1 1 260px;
+  gap: 4px;
+  min-width: 0;
+  font-size: .88rem;
+  line-height: 1.45;
+}
+.gmail-sync-info strong { font-size: .96rem; }
+.gmail-sync [data-sync-label] { color: var(--text-secondary); }
+.gmail-sync[data-state="error"] [data-sync-label], .gmail-sync [role=alert] { color: var(--danger, #d85647); }
+.gmail-sync progress {
+  accent-color: var(--accent-blue);
+  width: min(100%, 420px);
+  height: 10px;
+  margin-top: 4px;
+}
+.gmail-sync button { display: inline-flex; align-items: center; gap: 8px; }
+.gmail-sync button:disabled { opacity: .75; cursor: default; }

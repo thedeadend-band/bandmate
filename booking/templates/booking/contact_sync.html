@@ -1,0 +1,21 @@
+{% load static player_tags outreach_tags %}
+{% sync_status sync as status %}
+<link rel="stylesheet" href="{% static 'booking/contact_sync.css' %}">
+<form class="gmail-sync" method="post" data-state="{{ status.state }}"
+      action="{% url 'booking:gmail_contact_sync_progress' sync.pk sync.generation %}">
+  {% csrf_token %}
+  <input type="hidden" name="source" value="{{ source }}">
+  <div class="gmail-sync-info">
+    <strong>Gmail contact sync</strong>
+    <span>Last synced <span data-last-sync>{% if status.synced_at %}{% local_timestamp status.synced_at %}{% else %}Never{% endif %}</span></span>
+    <span role="status" data-sync-label>{{ status.label }}</span>
+    <progress aria-label="Contact addresses checked" {% if not status.busy %}hidden{% endif %}
+      {% if status.total %}max="{{ status.total }}" value="{{ status.completed }}"{% endif %}></progress>
+    <span role="alert" data-sync-error hidden></span>
+  </div>
+  <button type="submit" class="btn btn-secondary" {% if status.busy %}disabled{% endif %}>
+    <span class="booking-test-spinner" aria-hidden="true" {% if not status.busy %}hidden{% endif %}></span>
+    Sync now
+  </button>
+</form>
+<script defer src="{% static 'booking/contact_sync.js' %}"></script>

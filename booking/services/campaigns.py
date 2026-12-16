@@ -10,7 +10,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from booking.models import (BookingCampaign, BookingContact, BookingContactLocation, BookingDraft,
-    BookingSettings, BookingTemplateVersion, BookingJob, BookingGmailDraft)
+    BookingSettings, BookingTemplateVersion, BookingJob, BookingGmailDraft, BookingOutreachMessage)
 from booking.permissions import require_booking
 from player.group_permissions import audit
 from . import outreach
@@ -22,15 +22,23 @@ from .records import EDIT_ROLES, SuppressionIndex, lock_band
 SIGNATURE = 'booking.campaign.review'
 
 
-def can_delete(campaign):
-    # An abandoned preview also has only local drafts, even if the user chose Send.
-    return not campaign.drafts.filter(
-        ~Q(status__in=('draft', 'gmail_saved', 'gmail_failed'))
-        | ~Q(group=campaign.group)
-        | Q(outreach__isnull=False)
+def deletion_blockers(group, campaign_id):
+    # The same check drives the list, detail view and final deletion under lock.
+    return BookingDraft.objects.filter(campaign_id=campaign_id).filter(
+        ~Q(group=group)
+        | ~Q(status__in=('draft', 'approved', 'cancelled', 'failed', 'gmail_pending',
+                         'gmail_saved', 'gmail_failed', 'gmail_uncertain'))
+        | (Q(outreach__isnull=False) & ~Q(outreach__group=group, outreach__status__in=('approved', 'cancelled', 'failed'),
+            outreach__started_at__isnull=True, outreach__sent_at__isnull=True, outreach__gmail_message_id=''))
+        | Q(outreach__job__status='processing')
+        | Q(gmail_export__job__status='processing')
         | Q(gmail_export__sent_at__isnull=False)
-        | Q(gmail_export__job__status__in=('pending', 'processing'))
-    ).exists()
+        | (Q(gmail_export__isnull=False) & ~Q(gmail_export__group=group, gmail_export__sent_message_id=''))
+    )
+
+
+def can_delete(campaign):
+    return not deletion_blockers(campaign.group, campaign.pk).exists()
 
 
 @transaction.atomic
@@ -38,10 +46,15 @@ def delete(campaign, actor):
     group = campaign.group
     lock_band(group)
     require_booking(actor, group, EDIT_ROLES)
+    drafts = campaign.drafts.filter(group=group)
+    # Claim pending jobs before the final check. If the worker won the race,
+    # the exception rolls back cancellation of the entire campaign.
+    outreach.cancel_queued(group, drafts, 'campaign_deleted')
     if not can_delete(campaign):
-        raise ValidationError('Only campaigns with unsent drafts and no active or uncertain deliveries can be deleted.')
+        raise ValidationError('Cannot delete a campaign with sent emails, work in progress or unconfirmed sends.')
+    BookingOutreachMessage.objects.filter(group=group, draft__campaign=campaign).delete()
     BookingGmailDraft.objects.filter(group=group, draft__campaign=campaign).delete()
-    campaign.drafts.filter(group=group).delete()
+    drafts.delete()
     audit(group, actor, 'booking.campaign.deleted', campaign.pk)
     campaign.delete()
 
