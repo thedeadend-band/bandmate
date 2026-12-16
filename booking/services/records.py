@@ -11,7 +11,7 @@ from player.group_permissions import audit
 from booking.permissions import require_booking
 from booking.models import (BookingSettings, BookingMembershipRole, BookingLocation, BookingContact,
     BookingContactLocation, BookingOpportunity, BookingGig, BookingIdentityAlias, BookingSuppression, BookingEvidence,
-    BookingArtistReference, BookingArtistGig)
+    BookingArtistReference, BookingArtistGig, BookingManualOutreach)
 
 RECORDS = {'locations': BookingLocation, 'contacts': BookingContact, 'opportunities': BookingOpportunity,
            'artists': BookingArtistReference, 'artist_gigs': BookingArtistGig}
@@ -242,6 +242,9 @@ def merge_records(group, actor, kind, source_id, target_id):
         from booking.models import BookingFollowUp, BookingCandidate
         BookingFollowUp.objects.filter(group=group, opportunity=source).update(opportunity=target)
         BookingCandidate.objects.filter(group=group, opportunity=source).update(opportunity=target)
+    outreach_field = {'locations': 'location', 'contacts': 'contact', 'opportunities': 'opportunity'}.get(kind)
+    if outreach_field:
+        BookingManualOutreach.objects.filter(group=group, **{outreach_field: source}).update(**{outreach_field: target})
     BookingEvidence.objects.filter(group=group, record_identity=source.identity).update(record_identity=target.identity)
     source.is_archived = True
     source.revision += 1

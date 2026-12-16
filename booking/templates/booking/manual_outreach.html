@@ -1,0 +1,40 @@
+{% load static %}
+<div class="manual-outreach" id="manual-outreach">
+  {% if can_edit %}
+    <details {% if manual_form.errors %}open{% endif %}>
+      <summary class="btn btn-secondary">Log outreach</summary>
+      <form method="post" action="#manual-outreach" class="wiz-form manual-entry">
+        {% csrf_token %}
+        {% include "player/feature_form_fields.html" with form=manual_form %}
+        <button class="btn btn-add" type="submit" name="action" value="log_outreach">Save outreach</button>
+      </form>
+    </details>
+    <script defer src="{% static 'booking/manual_outreach.js' %}"></script>
+  {% endif %}
+  {% if record.manual_entries %}
+    <details class="manual-history">
+      <summary>Outreach history · {{ record.manual_entries|length }} manual {{ record.manual_entries|length|pluralize:"entry,entries" }}</summary>
+      <ul>
+        {% for entry in record.manual_entries %}
+          <li>
+            <strong>{{ entry.contacted_on|date:"M j, Y" }}</strong> · {{ entry.get_channel_display }}
+            {% if kind == 'locations' and entry.opportunity_id %}
+              · <a href="{% url 'booking:record_detail' 'opportunities' entry.opportunity_id %}">View opportunity</a>
+            {% elif kind == 'opportunities' and not entry.opportunity_id %} · Location{% endif %}
+            {% if entry.note %}<p>{{ entry.note }}</p>{% endif %}
+            {% if can_edit %}
+              <details>
+                <summary>Remove entry</summary>
+                <form method="post" action="#manual-outreach">
+                  {% csrf_token %}
+                  <input type="hidden" name="entry" value="{{ entry.pk }}">
+                  <button class="btn btn-danger" name="action" value="remove_outreach">Confirm removal</button>
+                </form>
+              </details>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
+</div>

@@ -1,9 +1,32 @@
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django import forms
+from django.utils import timezone
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from .models import (BookingLocation, BookingContact, BookingContactLocation, BookingOpportunity, BookingFollowUp,
-                     BookingSuppression, BookingArtistReference, BookingArtistGig)
+                     BookingSuppression, BookingArtistReference, BookingArtistGig, BookingManualOutreach)
 from .services.records import canonical_url, normalized
+
+
+class ManualOutreachForm(forms.Form):
+    contacted_on = forms.DateField(label='Outreach date',
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date'}))
+    channel = forms.ChoiceField(label='Method', choices=BookingManualOutreach.Channel.choices)
+    note = forms.CharField(label='Note (optional)', max_length=500, required=False,
+        widget=forms.TextInput(attrs={'placeholder': 'e.g. Messaged the booker on Instagram'}))
+    zone = forms.CharField(required=False, max_length=100, widget=forms.HiddenInput)
+
+    def clean(self):
+        values = super().clean()
+        values['zone'] = values.get('zone') or 'UTC'
+        try:
+            zone = ZoneInfo(values['zone'])
+        except (ValueError, ZoneInfoNotFoundError):
+            raise forms.ValidationError('Your time zone could not be read. Reload and try again.') from None
+        day = values.get('contacted_on')
+        if day and day > timezone.localdate(timezone=zone):
+            self.add_error('contacted_on', 'Choose today or an earlier date.')
+        return values
 
 
 class RecordForm(forms.ModelForm):

@@ -37,20 +37,36 @@
         <button class="btn btn-secondary" type="button" id="clear-filters">Reset filters</button>
       </div>
       <noscript><button class="btn btn-secondary" type="submit" name="action" value="filter" formnovalidate>Apply filters</button></noscript>
+      <div class="campaign-mobile-sort" hidden>
+        <label for="audience-order">Sort by</label>
+        <select id="audience-order">
+          {% for key, label in audience_columns %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+          <option value="selected">Selection</option>
+        </select>
+        <button type="button" class="btn btn-secondary" id="audience-direction"></button>
+      </div>
       <div class="feature-table-scroll campaign-audience">
         <table class="feature-table" aria-label="Available locations">
           <thead><tr>
-            <th><input type="checkbox" id="select-visible" aria-label="Select all matching locations" title="Select all matching locations"></th>
-            <th>Location</th><th>Type</th><th>Booking contact</th><th>From home</th><th>Date last contacted</th>
+            <th scope="col">
+              <input type="checkbox" id="select-visible" aria-label="Select all matching locations" title="Select all matching locations">
+              <button type="button" data-sort="selected" aria-label="Sort by selection" title="Sort by selection"><span aria-hidden="true"></span></button>
+            </th>
+            {% for key, label in audience_columns %}
+              <th scope="col"><button type="button" data-sort="{{ key }}">{{ label }} <span aria-hidden="true"></span></button></th>
+            {% endfor %}
           </tr></thead>
           <tbody>
           {% for row in locations %}
             <tr data-location data-kind="{{ row.location_type }}" data-miles="{{ row.home_distance|default_if_none:''|unlocalize }}"
-                data-email="{{ row.booking_contact.email|lower }}" data-last="{{ row.last_contacted|date:'c' }}">
+                data-name="{{ row.name }}" data-type="{{ row.get_location_type_display }}" data-contact="{{ row.booking_contact.name }}"
+                data-channels="{{ row.contact_channels|length }}"
+                data-email="{{ row.booking_contact.email|lower }}" data-last="{% if row.last_manual %}{{ row.last_manual.contacted_on|date:'Y-m-d' }}{% else %}{{ row.last_contacted|date:'c' }}{% endif %}">
               <td><input id="location-{{ row.pk }}" type="checkbox" name="locations" value="{{ row.pk }}"{% if row.pk|stringformat:"s" in form.selected %} checked{% endif %}></td>
               <td><label for="location-{{ row.pk }}">{{ row.name }}</label>{% if row.city %}<small>{{ row.city }}{% if row.state %}, {{ row.state }}{% endif %}</small>{% endif %}</td>
               <td>{{ row.get_location_type_display }}</td>
               <td>{{ row.booking_contact.name }}<small>{{ row.booking_contact.email }}</small></td>
+              <td class="digital-contact">{% include 'booking/contact_channels.html' with record=row %}</td>
               <td>{% if row.home_distance != None %}{{ row.home_distance|floatformat:1 }} mi{% else %}—{% endif %}</td>
               <td>{% if row.last_contacted %}{% include 'booking/contact_activity.html' with record=row detail=False %}{% else %}Never{% endif %}</td>
             </tr>

@@ -16,10 +16,17 @@ from .models import (BookingEmailTemplate, BookingTemplateVersion, BookingDraft,
 from .campaign_forms import AudienceFilter, CampaignForm
 from .permissions import require_booking
 from .outreach_forms import TemplateForm, ComposeForm, DraftForm, PATTERN, PLACEHOLDERS
+from .services.directory import attach_contact_channels
 from .services.email_html import plain_text
 from .services.records import EDIT_ROLES, lock_band
 from .services import campaigns, outreach
 from .services.connections import GMAIL_COMPOSE_SCOPE, can_send_gmail
+
+
+AUDIENCE_COLUMNS = (
+    ('name', 'Location'), ('type', 'Type'), ('contact', 'Booking contact'),
+    ('contact_info', 'Contact Info'), ('distance', 'From home'), ('day', 'Date last contacted'),
+)
 
 
 def campaign_access(group):
@@ -73,7 +80,9 @@ def campaign_new(request):
             form.add_error(None, 'This campaign could not be created. Check the saved campaigns before retrying.')
     if not posting and filters.is_valid():
         locations = [row for row in locations if filters.matches(row)]
+    attach_contact_channels(group, locations)
     return render(request, 'booking/campaign_new.html', {'nav_active': 'booking', **access,
+        'audience_columns': AUDIENCE_COLUMNS,
         'form': form, 'filters': filters, 'locations': locations, 'config': config,
         'placeholders': sorted(PLACEHOLDERS)})
 

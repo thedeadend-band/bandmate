@@ -1,11 +1,13 @@
 {% load player_tags %}
 <span class="booking-activity">
   {% if detail %}<strong>Date Last Contacted</strong> · {% endif %}
-  {% if record.last_contacted %}
+  {% if record.last_manual %}
+    <time datetime="{{ record.last_manual.contacted_on|date:'Y-m-d' }}" title="{{ record.last_manual.get_channel_display }}">{{ record.last_manual.contacted_on|date:"M j, Y" }}</time>{% if detail %} · {{ record.last_manual.get_channel_display }}{% endif %}
+  {% elif record.last_contacted %}
     {% if detail %}{% local_timestamp record.last_contacted %}{% else %}
       <time datetime="{{ record.last_contacted|date:'c' }}" data-local-time data-date-only>{{ record.last_contacted|date:"M j, Y" }}</time>
     {% endif %}
-  {% else %}<span title="No email activity recorded">—</span>{% endif %}
+  {% else %}<span title="No contact activity recorded">—</span>{% endif %}
   {% if record.unread_inbox %}
     <span class="booking-unread" title="Unread email from this contact in the Gmail inbox">
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-7M3 6l9 7 4-3"/><circle cx="20" cy="5" r="3" fill="currentColor"/></svg>

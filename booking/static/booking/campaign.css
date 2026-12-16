@@ -29,7 +29,7 @@
   margin-bottom: 16px;
 }
 .campaign-filters label { display: block; color: var(--text-secondary); font-size: .85rem; margin-bottom: 6px; }
-.campaign-filters input, .campaign-filters select {
+.campaign-filters input, .campaign-filters select, .campaign-mobile-sort select {
   display: block;
   font: inherit;
   min-width: 0;
@@ -45,6 +45,24 @@
 .campaign-audience { max-height: min(52vh, 540px); border: 1px solid var(--border); border-radius: var(--radius); }
 .campaign-panel table { min-width: 640px; overflow-wrap: normal; }
 .campaign-audience th { position: sticky; top: 0; background: var(--bg-secondary); z-index: 1; }
+.campaign-audience th:first-child { white-space: nowrap; }
+.campaign-audience [data-sort] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.campaign-audience [data-sort] span { font-size: 1rem; }
+.campaign-audience [data-sort="selected"] { padding: 0 4px; }
+.campaign-audience [aria-sort], .campaign-audience [data-sort]:hover { color: var(--accent-blue); }
+.campaign-mobile-sort { display: none; }
 .campaign-audience tbody tr:has(:checked) { background: var(--bg-hover); }
 .campaign-audience td label { font-weight: 600; }
 .campaign-values { margin: 14px 0; }
@@ -58,6 +76,9 @@
   .campaign-panel .feature-actions .btn { width: 100%; }
 }
 @media (max-width: 680px) {
+  .campaign-mobile-sort { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .campaign-mobile-sort label { white-space: nowrap; font-size: .85rem; }
+  .campaign-mobile-sort button { font-size: 1.1rem; height: 40px; }
   .campaign-audience table, .campaign-audience thead, .campaign-audience tbody {
     display: block;
     min-width: 0;
@@ -66,7 +87,7 @@
   .campaign-audience thead { position: sticky; top: 0; z-index: 1; }
   .campaign-audience th:first-child { display: flex; align-items: center; gap: 12px; }
   .campaign-audience th:first-child::after { content: 'Select all matching locations'; }
-  .campaign-audience th:not(:first-child) { display: none; }
+  .campaign-audience th:not(:first-child), .campaign-audience [data-sort] { display: none; }
   .campaign-audience thead tr { display: block; }
   .campaign-audience tbody tr {
     display: grid;
@@ -76,10 +97,10 @@
     border-bottom: 1px solid var(--border);
   }
   .campaign-audience tbody td { border: none; padding: 0; }
-  .campaign-audience td:first-child { grid-row: 1 / 5; }
+  .campaign-audience td:first-child { grid-row: 1 / 6; }
   .campaign-audience td:nth-child(3) { font-size: .8rem; max-width: 80px; text-align: right; }
   .campaign-audience td:nth-child(n+4) { grid-column: 2 / -1; }
-  .campaign-audience td:nth-child(n+5) { font-size: .8rem; color: var(--text-secondary); }
-  .campaign-audience td:nth-child(5)::before { content: 'From home · '; }
-  .campaign-audience td:nth-child(6)::before { content: 'Last contacted · '; }
+  .campaign-audience td:nth-child(n+6) { font-size: .8rem; color: var(--text-secondary); }
+  .campaign-audience td:nth-child(6)::before { content: 'From home · '; }
+  .campaign-audience td:nth-child(7)::before { content: 'Last contacted · '; }
 }

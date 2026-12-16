@@ -464,6 +464,28 @@ class BookingEvidence(BandRecord):
     event_year = models.PositiveIntegerField(null=True, blank=True)
 
 
+class BookingManualOutreach(BandRecord):
+    class Channel(models.TextChoices):
+        FORM = 'form', 'Booking form'
+        SOCIAL = 'social', 'Social media'
+        PHONE = 'phone', 'Phone'
+        OTHER = 'other', 'Other'
+
+    location = models.ForeignKey(BookingLocation, null=True, on_delete=models.CASCADE)
+    opportunity = models.ForeignKey(BookingOpportunity, null=True, on_delete=models.CASCADE)
+    contact = models.ForeignKey(BookingContact, null=True, on_delete=models.SET_NULL)
+    created_by = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL)
+    contacted_on = models.DateField()
+    zone = models.CharField(max_length=100, default='UTC')
+    channel = models.CharField(max_length=16, choices=Channel.choices)
+    note = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        ordering = ['-contacted_on', '-pk']
+        constraints = [models.CheckConstraint(check=models.Q(location__isnull=False) |
+            models.Q(opportunity__isnull=False), name='booking_manual_outreach_target')]
+
+
 class BookingFollowUp(BandRecord):
     opportunity = models.ForeignKey(BookingOpportunity, on_delete=models.CASCADE)
     due_date = models.DateField()

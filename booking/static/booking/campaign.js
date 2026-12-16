@@ -61,15 +61,64 @@
   const { type, miles, contacted, date, zone } = form.elements;
   zone.value = Intl.DateTimeFormat().resolvedOptions().timeZone;
   function localDay(iso) {
-    if (!iso) return '';
+    if (!iso || iso.length === 10) return iso;
     const stamp = new Date(iso);
     return [stamp.getFullYear(), stamp.getMonth() + 1, stamp.getDate()]
       .map(part => String(part).padStart(2, '0')).join('-');
   }
   const rows = choices.map(input => {
     const row = input.closest('tr');
-    return { row, input, day: localDay(row.dataset.last) };
+    const { name, type, contact, channels, miles, last } = row.dataset;
+    return {
+      row, input, name, type, contact, day: localDay(last) || null,
+      contact_info: Number(channels), distance: miles === '' ? null : Number(miles),
+      get selected() { return Number(input.checked); }
+    };
   });
+
+  const audience = all.closest('.campaign-audience');
+  const body = audience.querySelector('tbody');
+  const headers = audience.querySelectorAll('[data-sort]');
+  const order = document.getElementById('audience-order');
+  const direction = document.getElementById('audience-direction');
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  let sortKey;
+  let descending;
+
+  function sortRows(key) {
+    descending = key === sortKey ? !descending : key === 'selected';
+    sortKey = key;
+    rows.sort((a, b) => {
+      const left = a[key], right = b[key];
+      // Keep unknown distances and never-contacted locations last in both directions.
+      let result = 0;
+      if (left !== right) {
+        if (left === null) return 1;
+        if (right === null) return -1;
+        result = typeof left === 'number' ? left - right : collator.compare(left, right);
+      }
+      return (descending ? -result : result) || collator.compare(a.name, b.name);
+    });
+    // Move the original controls so selected locations and filters stay intact.
+    body.append(...rows.map(item => item.row));
+    audience.scrollTop = 0;
+    const arrow = descending ? '↓' : '↑';
+    for (const header of headers) {
+      const active = header.dataset.sort === key;
+      header.querySelector('span').textContent = active ? arrow : '↕';
+      if (active) header.parentElement.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
+      else header.parentElement.removeAttribute('aria-sort');
+    }
+    order.value = key;
+    direction.textContent = arrow;
+    direction.setAttribute('aria-label', descending ? 'Sort ascending' : 'Sort descending');
+  }
+  headers.forEach(header => header.addEventListener('click', () => sortRows(header.dataset.sort)));
+  order.addEventListener('change', () => sortRows(order.value));
+  direction.addEventListener('click', () => sortRows(sortKey));
+  order.parentElement.hidden = false;
+  sortRows('name');
+
   function filterRows() {
     const mode = contacted.value;
     date.disabled = !['before', 'since'].includes(mode);

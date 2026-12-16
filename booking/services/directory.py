@@ -65,6 +65,16 @@ def digital_channels(contact, imported):
     return sorted(channels, key=lambda channel: not channel['preferred'])
 
 
+def attach_contact_channels(group, rows, suppressions=None):
+    """Campaign audiences have already excluded contacts on hold."""
+    imported = imported_channels(group, (row.booking_contact for row in rows if row.booking_contact))
+    for row in rows:
+        contact = row.booking_contact
+        row.contact_channels = digital_channels(contact, imported[contact.identity]) if contact else []
+        row.contact_on_hold = bool(contact and (contact.contact_preference == BookingContact.Preference.HOLD
+            or (suppressions and (suppressions.blocked(contact, sending=True) or suppressions.blocked(row, sending=True)))))
+
+
 def contact_links(group, rows):
     fields = imported_channels(group, rows)
     for row in rows:

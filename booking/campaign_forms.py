@@ -42,7 +42,7 @@ class AudienceFilter(forms.Form):
         if data['contacted']:
             if not when:
                 return False
-            day = timezone.localdate(when, data['zone'])
+            day = location.last_manual.contacted_on if location.last_manual else timezone.localdate(when, data['zone'])
             return day < data['date'] if data['contacted'] == 'before' else day >= data['date']
         return True
 

@@ -10,8 +10,9 @@ from django.utils import timezone
 from calendar_integrations.services.google import ProviderError
 from player.models import Group, GroupMembership
 from .models import (BookingContact, BookingContactActivity, BookingContactLocation, BookingContactSync,
+    BookingManualOutreach, BookingJob,
     BookingEvidence, BookingGmailConnection, BookingLocation, BookingOpportunity, BookingSettings)
-from .services.connections import GMAIL_READ_SCOPE
+from .services.connections import GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE
 from .services.contact_activity import email_key
 from .services.jobs import process_batch
 
@@ -47,6 +48,95 @@ class ContactActivityTests(TestCase):
         BookingContactLocation.objects.create(group=self.group, location=venue, contact=contact)
         return venue
 
+    def log(self, url, day, channel='form', note=''):
+        return self.client.post(url, {'action': 'log_outreach', 'contacted_on': day, 'channel': channel,
+            'note': note, 'zone': 'America/Los_Angeles'})
+
+    def test_manual_outreach_without_contact_or_gmail_and_removal(self):
+        self.connection.delete()
+        venue = BookingLocation.objects.create(group=self.group, name='Community festival')
+        url = reverse('booking:location_detail', args=[venue.pk])
+        self.assertContains(self.client.get(url), 'Log outreach')
+        day = self.now.date() - timedelta(days=3)
+        for _ in range(2):
+            self.assertEqual(self.log(url, day).status_code, 302)
+        entry = BookingManualOutreach.objects.get()
+        self.assertEqual(entry.location, venue)
+        self.assertIsNone(entry.contact)
+        self.assertEqual(self.client.get(url).context['record'].last_manual, entry)
+        directory = self.client.get(reverse('booking:locations'), {'sort': 'last_contacted', 'dir': 'desc'})
+        self.assertEqual(directory.context['page'][0].pk, venue.pk)
+        removal = {'action': 'remove_outreach', 'entry': entry.pk}
+        self.assertEqual(self.client.post(reverse('booking:location_detail', args=[self.venue.pk]), removal).status_code, 404)
+        self.assertEqual(self.client.post(url, removal).status_code, 302)
+        self.assertIsNone(self.client.get(url).context['record'].last_contacted)
+        self.assertFalse(BookingJob.objects.exists())
+
+    def test_manual_opportunity_updates_location_contact_and_campaign_filters(self):
+        self.connection.granted_scopes = [GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE]
+        self.connection.save()
+        venue_url = reverse('booking:location_detail', args=[self.venue.pk])
+        url = reverse('booking:record_detail', args=['opportunities', self.event.pk])
+        first = date(2025, 3, 8)
+        day = date(2025, 3, 9)
+        self.log(venue_url, first)
+        self.assertEqual(self.client.get(url).context['record'].last_manual.contacted_on, first)
+        response = self.log(url, day, 'social', 'Instagram <hello>')
+        self.assertEqual(response.status_code, 302)
+        self.assertContains(self.client.get(url), 'Instagram &lt;hello&gt;')
+        for page in (url, venue_url, reverse('booking:contact_detail', args=[self.contact.pk])):
+            response = self.client.get(page)
+            self.assertContains(response, 'Social media')
+            self.assertEqual(response.context['record'].last_manual.contacted_on, day)
+        other_venue = self.link(self.contact)
+        other_event = BookingOpportunity.objects.create(group=self.group, venue=self.venue, contact=self.contact,
+            name='Fall series', event_year=2027, event_date=date(2027, 10, 6))
+        self.assertEqual(self.client.get(reverse('booking:record_detail', args=['opportunities',
+            other_event.pk])).context['record'].last_manual.contacted_on, first)
+        campaign = reverse('booking:campaign_new')
+        self.assertEqual([row.pk for row in self.client.get(campaign, {'contacted':'never'}).context['locations']],
+            [other_venue.pk])
+        response = self.client.get(campaign, {'contacted':'since', 'date':day, 'zone':'Pacific/Honolulu'})
+        self.assertContains(response, 'data-last="2025-03-09"')
+        self.assertEqual([row.pk for row in response.context['locations']], [self.venue.pk])
+        self.assertFalse(BookingContactActivity.objects.exists())
+        self.assertFalse(BookingJob.objects.exists())
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.stage, BookingOpportunity.Stage.REVIEW)
+
+    def test_manual_history_preserves_newer_email_and_unread_state(self):
+        self.enable()
+        url = reverse('booking:location_detail', args=[self.venue.pk])
+        old_email = self.now - timedelta(days=7)
+        activity = BookingContactActivity.objects.create(group=self.group, email_key=email_key(self.contact.email),
+            gmail_at=old_email, unread_inbox=True)
+        self.log(url, self.now.date()-timedelta(days=10))
+        self.assertEqual(self.client.get(url).context['record'].last_contacted, old_email)
+        self.log(url, self.now.date()-timedelta(days=2), 'social')
+        response = self.client.get(url)
+        self.assertContains(response, 'Unread email')
+        self.assertEqual(response.context['record'].last_manual.channel, 'social')
+        activity.outreach_at = self.now
+        activity.save()
+        self.assertEqual(self.client.get(url).context['record'].last_contacted, self.now)
+        self.client.post(self.url, {'generation': self.connection.generation, 'sync': 'disable'})
+        self.assertEqual(BookingManualOutreach.objects.count(), 2)
+
+    def test_manual_outreach_validates_local_day_permissions_and_archived_records(self):
+        from datetime import datetime, timezone as tz
+        url = reverse('booking:location_detail', args=[self.venue.pk])
+        with patch('django.utils.timezone.now', return_value=datetime(2026, 1, 3, 2, tzinfo=tz.utc)):
+            self.assertContains(self.log(url, '2026-01-03'), 'Choose today or an earlier date')
+            self.assertEqual(self.log(url, '2026-01-02', 'phone').status_code, 302)
+        self.log(url, '2025-01-01', 'invalid')
+        self.assertEqual(BookingManualOutreach.objects.count(), 1)
+        other = BookingLocation.objects.create(group=self.other, name='Unrelated')
+        self.assertEqual(self.log(reverse('booking:location_detail', args=[other.pk]), '2025-01-01').status_code, 404)
+        self.venue.is_archived = True
+        self.venue.save()
+        self.assertEqual(self.log(url, '2025-01-01').status_code, 404)
+        self.assertNotContains(self.client.get(url), 'Log outreach')
+
     def test_location_checks_only_for_digital_channels(self):
         for name, fields in [('Phone', {'phone': '555-1234', 'website': 'https://example.org/'}),
                              ('Booking', {'booking_form': 'https://example.org/form'}),
@@ -67,6 +157,27 @@ class ContactActivityTests(TestCase):
         self.assertContains(result, 'aria-label="Contact page for Contact page"')
         self.assertEqual([len(r.contact_channels) for r in result.context['page']], [1] * 6 + [0, 0])
         self.assertEqual({r.name for r in result.context['page'] if not r.contact_channels}, {'Empty', 'Venue Phone'})
+
+    def test_campaign_has_sortable_columns_and_the_same_channels_as_locations(self):
+        self.connection.granted_scopes = [GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE]
+        self.connection.save()
+        self.contact.contact_preference = 'official_social'
+        self.contact.save()
+        self.link(BookingContact.objects.create(group=self.group, name='Form only',
+            booking_form='https://example.org/other'))
+        BookingEvidence.objects.create(group=self.group, record_identity=self.contact.identity,
+            field_name='discovery', source_type='lead_import', import_fields={
+                'contact_url': 'https://example.org/book', 'social_media_url': 'https://instagram.com/venue'})
+        response = self.client.get(reverse('booking:campaign_new'))
+        self.assertEqual([row.pk for row in response.context['locations']], [self.venue.pk])
+        channels = response.context['locations'][0].contact_channels
+        self.assertEqual([channel['kind'] for channel in channels], ['social', 'email', 'form'])
+        self.assertContains(response, 'href="https://instagram.com/venue"')
+        self.assertContains(response, 'href="mailto:booker@example.org"')
+        self.assertContains(response, 'href="https://example.org/book"')
+        self.assertContains(response, 'data-channels="3"')
+        for key in ('selected', 'name', 'type', 'contact', 'contact_info', 'distance', 'day'):
+            self.assertContains(response, f'type="button" data-sort="{key}"', count=1)
 
     def test_location_icons_prefer_the_saved_method_and_show_each_channel_once(self):
         self.contact.booking_form = 'https://example.org/book'

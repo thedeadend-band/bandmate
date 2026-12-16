@@ -5,6 +5,20 @@ Migration `0005_reviewed_outreach` adds templates/versions, editable drafts,
 immutable send approvals, scoped conversation checks/replies and publication links.
 Development validation uses mocked providers and disposable databases only.
 
+## Manual outreach
+
+On a Location or Opportunity page, choose **Log outreach** under **Date Last
+Contacted**. Select the date and method, add an optional note and choose **Save
+outreach**. Use **Outreach history** to review or remove a manual entry.
+This works without Gmail or an email address. It sends no mail, uses no email
+allowance and leaves the opportunity stage unchanged.
+
+Logging an opportunity updates its location and linked contact. Logging a
+location applies to that location and its opportunities. Dates for a specific
+opportunity do not carry over to unrelated dates or other locations that share
+the same contact. **Date Last Contacted** and the campaign filters use the latest
+activity, including email. A manual date stays on the calendar day you chose.
+
 ## Email campaigns
 
 After migration `0030_gmail_sending_and_draft_tracking`, open **Booking → Outreach → Start email
@@ -15,7 +29,7 @@ options. Existing send-only grants continue to support reviewed sends.
 1. Select one location or several. Only active locations with a valid linked
    booking email are available. Holds, opt-outs and the band's outreach radius
    apply. Select one location per address. Filters use location type, straight-line
-   miles from home and the most recent sent or received email in your local time.
+   miles from home and the most recent email or manual outreach date.
    **Never contacted** includes addresses with no recorded activity. A miles
    filter excludes unmapped locations.
 2. Choose a saved template for each selected location type or write a shared

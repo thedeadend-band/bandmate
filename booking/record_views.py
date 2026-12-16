@@ -8,7 +8,7 @@ from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import F, Q, Prefetch
 from django.forms.models import model_to_dict
-from django.http import Http404, HttpResponse, HttpResponseBadRequest
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.urls import reverse
@@ -16,10 +16,11 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from player.group_permissions import audit
 from .permissions import require_booking
-from .models import BookingArtistGig, BookingContact, BookingLocation, BookingSettings, BookingMembershipRole, BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression
-from .record_forms import FORMS, FollowUpForm, SuppressionForm
-from .services.contact_activity import attach_activity
-from .services.directory import LINK_COLUMNS, contact_links, digital_channels, imported_channels, sort_directory
+from .models import (BookingArtistGig, BookingContact, BookingLocation, BookingSettings, BookingMembershipRole,
+    BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression, BookingManualOutreach)
+from .record_forms import FORMS, FollowUpForm, ManualOutreachForm, SuppressionForm
+from .services.contact_activity import attach_activity, manual_history
+from .services.directory import LINK_COLUMNS, attach_contact_channels, contact_links, sort_directory
 from .services.geography import distance_filter, location_map_data, record_distance
 from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band
 
@@ -90,12 +91,7 @@ def directory(request, kind):
             row.city_state = ', '.join(filter(None, (row.city, row.state)))
             row.booking_contact = next((contact for contact in row.linked_contacts
                 if not suppressions.blocked(contact)), None)
-        imported = imported_channels(request.active_group, (row.booking_contact for row in rows if row.booking_contact))
-        for row in rows:
-            contact = row.booking_contact
-            row.contact_channels = digital_channels(contact, imported[contact.identity]) if contact else []
-            row.contact_on_hold = bool(contact and (contact.contact_preference == BookingContact.Preference.HOLD
-                or suppressions.blocked(contact, sending=True) or suppressions.blocked(row, sending=True)))
+        attach_contact_channels(request.active_group, rows, suppressions)
     if kind in ('locations', 'contacts', 'opportunities'):
         attach_activity(request.active_group, rows, kind)
     if kind in ('locations', 'contacts'):
@@ -230,10 +226,52 @@ def location_details(record, index, evidence):
     }
 
 
+@transaction.atomic
+def update_manual_outreach(request, kind, record_id, form):
+    group = request.active_group
+    lock_band(group)
+    require_booking(request.user, group, EDIT_ROLES)
+    record = get_object_or_404(record_model(kind), group=group, pk=record_id, is_archived=False)
+    action = request.POST.get('action')
+    if action == 'remove_outreach':
+        entry_id = request.POST.get('entry', '')
+        if not entry_id.isdecimal():
+            return HttpResponseBadRequest('Choose a manual outreach entry.')
+        entry = get_object_or_404(manual_history(group, [record], kind), pk=entry_id)
+        audit(group, request.user, 'booking.manual_outreach.removed', record.identity, previous=entry.identity)
+        entry.delete()
+    elif action == 'log_outreach':
+        if not form.is_valid():
+            return None
+        if kind == 'locations':
+            location, opportunity = record, None
+            contact = location.contacts.filter(group=group, is_archived=False).first()
+        else:
+            location, opportunity, contact = record.venue, record, record.contact
+        if any(item and item.group_id != group.pk for item in (location, contact)):
+            raise Http404
+        values = dict(group=group, location=location, opportunity=opportunity, contact=contact, **form.cleaned_data)
+        if not BookingManualOutreach.objects.filter(**values).exists():
+            entry = BookingManualOutreach.objects.create(**values, created_by=request.user)
+            audit(group, request.user, 'booking.manual_outreach.added', record.identity, new=entry.identity)
+    else:
+        return HttpResponseBadRequest('Choose an outreach action.')
+    return redirect(request.path + '#manual-outreach')
+
+
 @login_required
-@require_GET
+@require_http_methods(['GET', 'POST'])
 def record_detail(request, kind, record_id):
     role = require_booking(request.user, request.active_group)
+    manual_form = None
+    if kind in ('locations', 'opportunities'):
+        manual_form = ManualOutreachForm(request.POST if request.method == 'POST' else None)
+        if request.method == 'POST':
+            result = update_manual_outreach(request, kind, record_id, manual_form)
+            if result is not None:
+                return result
+    elif request.method == 'POST':
+        return HttpResponseNotAllowed(['GET'])
     from .services.imports import purge_messages
     purge_messages(request.active_group, expired_only=True)
     record = get_object_or_404(record_model(kind), pk=record_id, group=request.active_group)
@@ -252,9 +290,9 @@ def record_detail(request, kind, record_id):
     if kind == 'locations':
         record.booking_contact = details['contact']
     if kind in ('locations', 'contacts', 'opportunities'):
-        attach_activity(request.active_group, [record], kind)
+        attach_activity(request.active_group, [record], kind, include_history=manual_form is not None)
     return render(request, template, {'nav_active': 'booking', 'kind': kind, 'record': record,
-        'related': related,
+        'related': related, 'manual_form': manual_form,
         'locations': record.locations.filter(group=request.active_group, is_archived=False)
             if kind == 'contacts' else [],
         **details,

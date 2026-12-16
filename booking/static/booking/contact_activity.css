@@ -1,4 +1,22 @@
 .booking-activity time { white-space: nowrap; }
+.manual-outreach { margin: 12px 0 16px; }
+.manual-outreach summary { cursor: pointer; }
+.manual-outreach .manual-entry {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr));
+  gap: 12px;
+  margin-top: 14px;
+  max-width: 480px;
+}
+.manual-entry .form-group { min-width: 0; margin: 0; }
+.manual-entry .form-group:last-of-type, .manual-entry > .error-message { grid-column: 1 / -1; }
+.manual-entry .btn { justify-self: start; }
+.manual-history { margin-top: 12px; font-size: .9rem; overflow-wrap: anywhere; }
+.manual-history summary { color: var(--accent-blue); }
+.manual-history ul { padding: 0; list-style: none; }
+.manual-history li { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.manual-history li p { margin: 4px 0; }
+.manual-history li summary { margin: 6px 0; font-size: .82rem; }
 .booking-activity .booking-unread {
   display: inline-flex;
   align-items: center;
