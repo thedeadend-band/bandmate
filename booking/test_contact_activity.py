@@ -153,6 +153,8 @@ class ContactActivityTests(TestCase):
         result = self.client.get(reverse('booking:locations'), {'sort': 'contact_info', 'dir': 'desc'})
         self.assertContains(result, 'Contact Info')
         self.assertContains(result, 'class="contact-channel"', count=6)
+        self.assertContains(result, 'aria-label="Booking form for Booking"')
+        self.assertContains(result, 'aria-label="Contact form for Web"')
         self.assertContains(result, 'aria-label="Social media for Imported"')
         self.assertContains(result, 'aria-label="Contact page for Contact page"')
         self.assertEqual([len(r.contact_channels) for r in result.context['page']], [1] * 6 + [0, 0])
@@ -162,34 +164,54 @@ class ContactActivityTests(TestCase):
         self.connection.granted_scopes = [GMAIL_READ_SCOPE, GMAIL_SEND_SCOPE]
         self.connection.save()
         self.contact.contact_preference = 'official_social'
+        self.contact.booking_form = 'https://example.org/book'
         self.contact.save()
         self.link(BookingContact.objects.create(group=self.group, name='Form only',
             booking_form='https://example.org/other'))
         BookingEvidence.objects.create(group=self.group, record_identity=self.contact.identity,
             field_name='discovery', source_type='lead_import', import_fields={
-                'contact_url': 'https://example.org/book', 'social_media_url': 'https://instagram.com/venue'})
+                'contact_url': 'https://example.org/contact', 'social_media_url': 'https://instagram.com/venue'})
         response = self.client.get(reverse('booking:campaign_new'))
         self.assertEqual([row.pk for row in response.context['locations']], [self.venue.pk])
         channels = response.context['locations'][0].contact_channels
-        self.assertEqual([channel['kind'] for channel in channels], ['social', 'email', 'form'])
+        self.assertEqual([channel['kind'] for channel in channels], ['social', 'email', 'booking_form', 'contact_page'])
         self.assertContains(response, 'href="https://instagram.com/venue"')
         self.assertContains(response, 'href="mailto:booker@example.org"')
         self.assertContains(response, 'href="https://example.org/book"')
-        self.assertContains(response, 'data-channels="3"')
+        self.assertContains(response, 'href="https://example.org/contact"')
+        self.assertContains(response, 'aria-label="Booking form for Jamie"')
+        self.assertContains(response, 'aria-label="Contact page for Jamie"')
+        self.assertContains(response, 'data-channels="4"')
         for key in ('selected', 'name', 'type', 'contact', 'contact_info', 'distance', 'day'):
             self.assertContains(response, f'type="button" data-sort="{key}"', count=1)
+
+    def test_preferred_contact_page_is_independent_of_booking_form(self):
+        self.contact.booking_form = 'https://example.org/book'
+        self.contact.contact_preference = 'contact_page'
+        self.contact.save()
+        response = self.client.get(reverse('booking:locations'))
+        self.assertContains(response, 'aria-label="Booking form for Jamie"')
+        self.assertNotContains(response, 'Contact page for Jamie')
+        self.contact.website = 'https://example.org/contact'
+        self.contact.save()
+        response = self.client.get(reverse('booking:locations'))
+        channels = response.context['page'][0].contact_channels
+        self.assertEqual([item['kind'] for item in channels], ['contact_page', 'email', 'booking_form'])
+        self.assertContains(response, 'aria-label="Contact page for Jamie (preferred)"')
+        self.assertContains(response, 'href="https://example.org/contact"')
+        self.assertContains(response, 'href="https://example.org/book"')
 
     def test_location_icons_prefer_the_saved_method_and_show_each_channel_once(self):
         self.contact.booking_form = 'https://example.org/book'
         self.contact.contact_form = 'https://example.org/general'
         self.contact.facebook = 'https://facebook.com/venue'
         self.contact.instagram = 'https://instagram.com/venue'
-        for preference, order, form in [
-            ('general_form', ['form', 'email', 'social'], 'general'),
-            ('artist_form', ['form', 'email', 'social'], 'book'),
-            ('official_social', ['social', 'email', 'form'], 'book'),
-            ('public_email', ['email', 'form', 'social'], 'book'),
-            ('phone_fallback', ['email', 'form', 'social'], 'book'),
+        for preference, order in [
+            ('general_form', ['contact_page', 'email', 'booking_form', 'social']),
+            ('artist_form', ['booking_form', 'email', 'contact_page', 'social']),
+            ('official_social', ['social', 'email', 'booking_form', 'contact_page']),
+            ('public_email', ['email', 'booking_form', 'contact_page', 'social']),
+            ('phone_fallback', ['email', 'booking_form', 'contact_page', 'social']),
         ]:
             with self.subTest(preference=preference):
                 self.contact.contact_preference = preference
@@ -198,16 +220,18 @@ class ContactActivityTests(TestCase):
                 channels = response.context['page'][0].contact_channels
                 self.assertEqual([item['kind'] for item in channels], order)
                 self.assertEqual(channels[0]['preferred'], preference != 'phone_fallback')
-                self.assertContains(response, 'class="contact-channel"', count=3)
-                self.assertContains(response, f'href="https://example.org/{form}"')
+                self.assertContains(response, 'class="contact-channel"', count=4)
+                self.assertContains(response, 'href="https://example.org/book"')
+                self.assertContains(response, 'href="https://example.org/general"')
                 self.assertContains(response, 'href="mailto:booker@example.org"')
                 self.assertContains(response, 'href="https://facebook.com/venue"')
         self.contact.contact_preference = 'hold_no_pitch'
         self.contact.save()
         response = self.client.get(reverse('booking:locations'))
-        self.assertContains(response, 'Outreach on hold', count=3)
+        self.assertContains(response, 'Outreach on hold', count=4)
         self.assertNotContains(response, 'href="mailto:')
         self.assertNotContains(response, 'href="https://example.org/book"')
+        self.assertNotContains(response, 'href="https://example.org/general"')
 
     def enable(self):
         response = self.client.post(self.url, {'generation': self.connection.generation, 'sync': 'enable'})

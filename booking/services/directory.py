@@ -55,10 +55,16 @@ def digital_channels(contact, imported):
     if contact.email.strip():
         channels.append({'kind': 'email', 'label': 'Email', 'url': 'mailto:' + contact.email.strip(),
                          'preferred': preference in (choices.ARTIST_EMAIL, choices.PUBLIC_EMAIL)})
-    form = preference if forms.get(preference) else next((key for key, url in forms.items() if url), None)
-    if form:
-        channels.append({'kind': 'form', 'label': choices(form).label, 'url': forms[form],
-                         'preferred': preference in forms})
+    if forms[choices.ARTIST_FORM]:
+        channels.append({'kind': 'booking_form', 'label': choices.ARTIST_FORM.label,
+                         'url': forms[choices.ARTIST_FORM], 'preferred': preference == choices.ARTIST_FORM})
+    # A general contact form and an imported contact page share the contact-card icon.
+    general = (choices.GENERAL_FORM, choices.CONTACT_PAGE)
+    page = preference if preference in general and forms[preference] else next(
+        (key for key in general if forms[key]), None)
+    if page:
+        channels.append({'kind': 'contact_page', 'label': choices(page).label, 'url': forms[page],
+                         'preferred': preference in general})
     if social:
         channels.append({'kind': 'social', 'label': 'Social media', 'url': social,
                          'preferred': preference == choices.OFFICIAL_SOCIAL})
