@@ -62,6 +62,7 @@ urlpatterns = [
     path('records/export/', record_views.export_records, name='export_records'),
     path('records/<str:kind>/', record_views.directory, name='directory'),
     path('records/<str:kind>/new/', record_views.edit_record, name='record_new'),
+    path('records/<str:kind>/bulk/', record_views.bulk_records, name='bulk_records'),
     path('records/<str:kind>/<int:record_id>/', record_views.record_detail, name='record_detail'),
     path('records/<str:kind>/<int:record_id>/edit/', record_views.edit_record, name='record_edit'),
     path('records/<str:kind>/<int:record_id>/delete/', record_views.delete_record, name='record_delete'),

@@ -1,0 +1,72 @@
+{% extends 'player/base.html' %}
+{% load static %}
+{% block title %}{{ action|capfirst }} {{ kind }} · Booking{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'booking/directory.css' %}?v=2">{% endblock %}
+{% block content %}
+<div class="wiz-content feature-content bulk-review">
+  <a class="back-link" href="{{ back }}">Back to {{ kind|capfirst }}</a>
+  <h1 class="page-title">{{ action|capfirst }} {{ kind }}</h1>
+  {% if stale %}
+    <p class="error-message" role="alert">This selection changed or expired. Nothing was changed. Return to the list and review your selection again.</p>
+  {% else %}
+    {% if protected %}
+      <section class="booking-panel">
+        <h2>Excluded from deletion ({{ protected|length }})</h2>
+        <p>These records will stay in BandMate. Resolve the items below before deleting them.</p>
+        {% for record, impact in protected %}
+          <div class="bulk-row">
+            <strong>{{ record.name }}</strong>
+            {% for item in impact.opportunities %}
+              <div>Linked opportunity · <a href="{% url 'booking:record_detail' 'opportunities' item.pk %}">{{ item.name }}</a></div>
+            {% endfor %}
+            {% for gig in impact.gigs %}
+              <div>Confirmed gig · <a href="{{ gig.get_absolute_url }}">{{ gig.name }}</a></div>
+            {% endfor %}
+            {% if impact.in_progress %}<div>Gmail is processing an email. Try again after it finishes.</div>{% endif %}
+          </div>
+        {% endfor %}
+      </section>
+    {% endif %}
+    {% if eligible %}
+      <section class="booking-panel">
+        <h2>{{ action|capfirst }} {{ eligible|length }} {% if eligible|length == 1 %}{{ label }}{% else %}{{ kind }}{% endif %}?</h2>
+        {% if action == 'delete' %}
+          <p>BandMate will archive these records for history and remove them from active lists.</p>
+          {% if kind == 'locations' %}<p>Contacts and peers will stay in BandMate without their links to these locations.</p>
+          {% elif kind == 'opportunities' %}<p>Locations and contacts will stay in BandMate. The selected opportunities’ deadlines and reminders will leave the calendar.</p>
+          {% elif unlinked %}<p>{{ unlinked }} linked location{{ unlinked|pluralize }} will need a new booking contact.</p>{% endif %}
+          {% if unsent %}<p><strong>{{ unsent }} unsent email{{ unsent|pluralize }} will be cancelled.</strong></p>{% endif %}
+        {% else %}
+          <p>BandMate will hide the selection from booking lists, block future outreach and cancel queued sends and draft exports.
+            {% if kind == 'opportunities' %}Locations and contacts will stay available for other bookings.
+            {% else %}Linked opportunities will also be hidden.{% endif %}
+          </p>
+          <p>You can restore visibility from <a href="{% url 'booking:blacklist' %}">Blacklist</a>. The outreach restriction stays in place until you resolve it separately.</p>
+        {% endif %}
+        <p>Existing Gmail drafts and messages stay in Gmail.</p>
+        <ul>
+          {% for record in eligible %}
+            <li><strong>{{ record.name }}</strong>
+              {% if kind == 'locations' %} · {{ record.get_location_type_display }}{% if record.city %} · {{ record.city }}{% endif %}{% if record.state %} · {{ record.state }}{% endif %}
+              {% elif kind == 'contacts' %}{% if record.email %} · {{ record.email }}{% elif record.phone %} · {{ record.phone }}{% endif %}
+              {% else %}{% if record.venue %} · {{ record.venue.name }}{% endif %} · {{ record.event_date|date:"M j, Y"|default:record.event_year }}{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+        <form method="post" class="wiz-form">
+          {% csrf_token %}
+          <input type="hidden" name="preview" value="{{ preview }}">
+          <input type="hidden" name="action" value="{{ action }}">
+          {% if form %}{% include "player/feature_form_fields.html" %}{% endif %}
+          <div class="feature-actions">
+            <button class="btn {% if action == 'delete' %}btn-danger{% else %}btn-add{% endif %}" type="submit" name="confirm" value="yes">
+              {{ action|capfirst }} {{ eligible|length }} {% if eligible|length == 1 %}{{ label }}{% else %}{{ kind }}{% endif %}
+            </button>
+            <a class="btn btn-secondary" href="{{ back }}">Cancel</a>
+          </div>
+        </form>
+      </section>
+    {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

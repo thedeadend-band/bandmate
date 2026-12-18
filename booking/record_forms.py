@@ -9,9 +9,9 @@ from .models import (BookingLocation, BookingContact, BookingContactLocation, Bo
 from .services.records import canonical_url, normalized
 
 
-class LocationBlacklistForm(forms.Form):
+class BlacklistForm(forms.Form):
     reason = forms.CharField(max_length=1000, widget=forms.Textarea(attrs={
-        'class': 'form-input', 'rows': 3, 'placeholder': 'Why should this location be excluded from outreach?'}))
+        'class': 'form-input', 'rows': 3, 'placeholder': 'Why should outreach be blocked?'}))
 
 
 class ManualOutreachForm(forms.Form):

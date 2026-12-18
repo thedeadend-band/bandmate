@@ -2,7 +2,8 @@
 {% load static %}
 {% block extra_head %}
 {% if headers or kind == 'opportunities' %}<link rel="stylesheet" href="{% static 'booking/contact_activity.css' %}">{% endif %}
-{% if headers %}<link rel="stylesheet" href="{% static 'booking/directory.css' %}">{% endif %}
+{% if headers or kind == 'opportunities' %}<link rel="stylesheet" href="{% static 'booking/directory.css' %}?v=2">{% endif %}
+{% if bulk_enabled %}<script defer src="{% static 'booking/directory.js' %}"></script>{% endif %}
 {% if map_locations %}
 <link rel="stylesheet" href="{% static 'booking/vendor/leaflet/leaflet.css' %}">
 <script defer src="{% static 'booking/vendor/leaflet/leaflet.js' %}"></script>
@@ -11,9 +12,10 @@
 {% endblock %}
 {% block title %}Booking · {{ page_title }}{% endblock %}
 {% block content %}
-<div class="section-header">
+<div class="section-header directory-header">
   <h1 class="page-title">Booking · {{ page_title }}</h1>
   <div class="section-header-actions">
+    {% if bulk_enabled %}<button type="button" id="directory-edit" class="btn btn-secondary" aria-controls="directory-selection" aria-pressed="false" hidden>Edit</button>{% endif %}
     {% if kind == 'artists' %}<a class="btn btn-secondary" href="{% url 'booking:directory' 'artist_gigs' %}">Peer gigs</a>{% endif %}
     {% if kind == 'artist_gigs' %}<a class="btn btn-secondary" href="{% url 'booking:directory' 'artists' %}">Peers</a>{% endif %}
     {% if can_edit %}<a class="btn btn-add" href="{% url 'booking:record_new' kind %}">+ {% if kind == 'contacts' %}Contact{% elif kind == 'locations' %}Location{% elif kind == 'opportunities' %}Opportunity{% elif kind == 'artists' %}Artist{% else %}Gig{% endif %}</a>{% endif %}
@@ -42,8 +44,15 @@
   <button class="btn btn-secondary">Filter</button>
 </form>
 {% if kind == 'locations' %}{% include "booking/location_map.html" %}{% endif %}
-<div id="booking-records" class="feature-table-scroll booking-table"><table class="feature-table" aria-label="{{ page_title }}">
+<div id="booking-records">
+{% for message in messages %}{% if 'booking-bulk' in message.tags %}<p class="success-message" role="status">{{ message }}</p>{% endif %}{% endfor %}
+{% if bulk_enabled %}
+<form id="directory-selection" action="{% url 'booking:bulk_records' kind %}?page={{ page.number }}{% if page_query %}&amp;{{ page_query }}{% endif %}" method="post" autocomplete="off">
+{% csrf_token %}
+{% endif %}
+<div class="feature-table-scroll booking-table"><table class="feature-table" aria-label="{{ page_title }}">
 <thead><tr>
+{% if bulk_enabled %}<th class="directory-check" scope="col" hidden><label><input type="checkbox" aria-label="Select all {{ kind }} on this page" title="Select all on this page" data-select-page></label></th>{% endif %}
 {% if headers %}
   {% for column in headers %}
     <th scope="col"{% if column.key == sort %} aria-sort="{% if direction == 'desc' %}descending{% else %}ascending{% endif %}"{% endif %}>
@@ -66,7 +75,9 @@
 </tr></thead>
 <tbody>
 {% for record in page %}
-<tr><td><a href="{% if kind == 'contacts' %}{% url 'booking:contact_detail' record.pk %}{% elif kind == 'locations' %}{% url 'booking:location_detail' record.pk %}{% else %}{% url 'booking:record_detail' kind record.pk %}{% endif %}">{{ record.name }}</a>{% if record.tags %}<br><small>{% if headers %}{{ record.directory_tags }}{% else %}{{ record.tags }}{% endif %}</small>{% endif %}</td>
+<tr>
+{% if bulk_enabled %}<td class="directory-check" hidden><label><input type="checkbox" name="selected" value="{{ record.pk }}" aria-label="Select {{ record.name }}"></label></td>{% endif %}
+<td class="directory-name"><a href="{% if kind == 'contacts' %}{% url 'booking:contact_detail' record.pk %}{% elif kind == 'locations' %}{% url 'booking:location_detail' record.pk %}{% else %}{% url 'booking:record_detail' kind record.pk %}{% endif %}">{{ record.name }}</a>{% if record.tags %}<br><small>{% if headers %}{{ record.directory_tags }}{% else %}{{ record.tags }}{% endif %}</small>{% endif %}</td>
 {% if kind == 'contacts' %}
   <td class="directory-email">{% if record.email %}<a href="mailto:{{ record.email }}">{{ record.email }}</a>{% else %}—{% endif %}</td>
   <td class="directory-phone">{% if record.phone %}<a href="tel:{{ record.phone }}">{{ record.phone }}</a>{% else %}—{% endif %}</td>
@@ -96,5 +107,15 @@
 {% if home_configured %}<td>{% if record.home_distance != None %}{{ record.home_distance|floatformat:1 }} mi{% else %}Unknown{% endif %}</td>{% endif %}</tr>
 {% empty %}<tr><td colspan="{% if headers %}{{ headers|length }}{% elif kind == 'artist_gigs' %}2{% elif kind == 'opportunities' %}6{% else %}4{% endif %}">No matching records.</td>{% if not headers and home_configured %}<td></td>{% endif %}</tr>{% endfor %}
 </tbody></table></div>
+{% if bulk_enabled %}
+  <div class="directory-actions" hidden>
+    <span role="status" data-selection-count></span>
+    <button type="button" class="btn btn-secondary" data-cancel>Cancel</button>
+    <button type="submit" class="btn btn-secondary" name="action" value="blacklist" disabled>Blacklist</button>
+    <button type="submit" class="btn btn-danger" name="action" value="delete" disabled>Delete</button>
+  </div>
+</form>
+{% endif %}
+</div>
 {% include "booking/pagination.html" %}
 {% endblock %}

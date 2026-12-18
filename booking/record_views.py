@@ -2,7 +2,9 @@ import json
 import re
 from datetime import date
 from urllib.parse import urlencode
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
@@ -18,13 +20,16 @@ from player.group_permissions import audit
 from .permissions import require_booking
 from .models import (BookingArtistGig, BookingContact, BookingDraft, BookingLocation, BookingSettings, BookingMembershipRole,
     BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression, BookingManualOutreach)
-from .record_forms import FORMS, FollowUpForm, LocationBlacklistForm, ManualOutreachForm, SuppressionForm
+from .record_forms import FORMS, BlacklistForm, FollowUpForm, ManualOutreachForm, SuppressionForm
 from .services.outreach import cancel_queued
 from .services import record_deletion
 from .services.contact_activity import attach_activity, manual_history
 from .services.directory import LINK_COLUMNS, attach_contact_channels, contact_links, contact_websites, sort_directory
 from .services.geography import distance_filter, home_distance, location_map_data, record_distance
 from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band, remember_aliases
+
+
+DIRECTORY_PAGE_SIZE = 30
 
 
 def record_model(kind):
@@ -112,7 +117,7 @@ def directory(request, kind):
             rows.sort(key=lambda row: row.last_contacted.timestamp() if row.last_contacted else
                       float('-inf' if descending else 'inf'), reverse=descending)
             sorting = {'sort': 'last_contacted', 'direction': 'desc' if descending else 'asc'}
-    page = Paginator(rows, 30).get_page(request.GET.get('page'))
+    page = Paginator(rows, DIRECTORY_PAGE_SIZE).get_page(request.GET.get('page'))
     if kind == 'contacts' and sorting['sort'] not in LINK_COLUMNS:
         contact_links(request.active_group, page.object_list)
     if sorting.get('headers'):
@@ -135,6 +140,7 @@ def directory(request, kind):
             'url': reverse('booking:location_detail', args=[row.pk])} for row in rows
             if row.latitude is not None and row.longitude is not None] if kind == 'locations' else [],
         'page': page, 'query': query,
+        'bulk_enabled': kind in record_deletion.LABELS and role in EDIT_ROLES and bool(page),
         'stage_choices': BookingOpportunity.Stage.choices, 'can_edit': role in EDIT_ROLES,
         'is_manager': role == BookingMembershipRole.Role.MANAGER, 'kinds': RECORDS})
 
@@ -275,19 +281,14 @@ def record_detail(request, kind, record_id):
     blacklist_form = None
     blacklisting = kind == 'locations' and request.method == 'POST' and request.POST.get('action') == 'blacklist'
     if kind == 'locations':
-        blacklist_form = LocationBlacklistForm(request.POST if blacklisting else None)
+        blacklist_form = BlacklistForm(request.POST if blacklisting else None)
         if blacklisting and blacklist_form.is_valid():
             with transaction.atomic():
                 group = request.active_group
                 lock_band(group)
                 require_booking(request.user, group, [BookingMembershipRole.Role.MANAGER])
                 location = get_object_or_404(BookingLocation, group=group, pk=record_id, is_archived=False)
-                remember_aliases(location)
-                save_suppression(group, request.user, BookingSuppression.Kind.IDENTITY,
-                    str(location.identity), blacklist_form.cleaned_data['reason'], True)
-                drafts = BookingDraft.objects.filter(group=group).filter(
-                    Q(location=location) | Q(opportunity__venue=location))
-                cancel_queued(group, drafts, 'location_blacklisted')
+                blacklist_records(group, request.user, kind, [location], blacklist_form.cleaned_data['reason'])
             return redirect('booking:location_detail', record_id=record_id)
     if kind in ('locations', 'opportunities'):
         posting = request.method == 'POST' and not blacklisting
@@ -372,21 +373,20 @@ def delete_record(request, kind, record_id):
         lock_band(group)
         require_booking(request.user, group, EDIT_ROLES)
     record = get_object_or_404(record_model(kind), group=group, pk=record_id, is_archived=False)
-    impact = record_deletion.deletion_impact(record, kind)
-    blocked = bool(impact['opportunities'] or impact['gigs'] or impact['in_progress'])
+    impact = record_deletion.deletion_impacts(group, kind, [record.pk])[record.pk]
     error = ''
     if posting:
         if request.POST.get('confirm') != 'yes':
             return HttpResponseBadRequest('Confirm deletion first.')
         if request.POST.get('revision') != str(record.revision):
             error = 'This record changed. Review it again before deleting.'
-        elif not blocked:
+        elif not impact['blocked']:
             record_deletion.delete_record(record, kind, request.user)
             if kind in ('contacts', 'locations'):
                 return redirect('booking:' + kind)
             return redirect('booking:directory', kind=kind)
     return render(request, 'booking/record_delete.html', {'nav_active': 'booking', 'record': record,
-        'kind': kind, 'label': record_deletion.LABELS[kind], 'blocked': blocked, 'error': error,
+        'kind': kind, 'label': record_deletion.LABELS[kind], 'error': error,
         **impact}, status=409 if posting else 200)
 
 
@@ -447,6 +447,93 @@ def save_suppression(group, user, kind, value, reason, do_not_contact):
     row.resolved_at = None
     row.save()
     audit(group, user, 'booking.suppression.created', row.pk)
+
+
+def blacklist_records(group, actor, kind, records, reason):
+    """Caller holds the band lock. Only suppress the selected identities."""
+    for record in records:
+        remember_aliases(record)
+        save_suppression(group, actor, BookingSuppression.Kind.IDENTITY, str(record.identity), reason, True)
+    label = record_deletion.LABELS[kind]
+    targets = Q(**{label + '__in': records})
+    if kind == 'locations':
+        targets |= Q(opportunity__venue__in=records)
+    elif kind == 'contacts':
+        targets |= Q(opportunity__contact__in=records)
+    cancel_queued(group, BookingDraft.objects.filter(targets, group=group), label + '_blacklisted')
+
+
+@login_required
+@require_POST
+@transaction.atomic
+def bulk_records(request, kind):
+    if kind not in record_deletion.LABELS:
+        raise Http404
+    group = request.active_group
+    require_booking(request.user, group, EDIT_ROLES)
+    action = request.POST.get('action')
+    if action not in ('delete', 'blacklist'):
+        return HttpResponseBadRequest('Choose Delete or Blacklist.')
+    back = reverse('booking:directory', args=[kind]) if kind == 'opportunities' else reverse('booking:' + kind)
+    if request.GET:
+        back += '?' + request.GET.urlencode()
+    back += '#booking-records'
+    context = {'nav_active': 'booking', 'kind': kind, 'label': record_deletion.LABELS[kind],
+               'action': action, 'back': back, 'stale': False}
+    salt = f'booking.bulk.{group.pk}.{request.user.pk}.{kind}.{action}'
+    confirming = request.POST.get('confirm') == 'yes'
+    if confirming:
+        try:
+            reviewed = signing.loads(request.POST.get('preview', ''), salt=salt, max_age=1800)
+        except signing.BadSignature:
+            return render(request, 'booking/bulk_records.html', {**context, 'stale': True}, status=409)
+        ids = [item[0] for item in reviewed]
+        lock_band(group)
+        require_booking(request.user, group, EDIT_ROLES)
+    else:
+        selected = request.POST.getlist('selected')
+        if not 1 <= len(selected) <= DIRECTORY_PAGE_SIZE or not all(re.fullmatch(r'[1-9][0-9]{0,17}', pk) for pk in selected):
+            return HttpResponseBadRequest('Select records from one page.')
+        ids = list(dict.fromkeys(map(int, selected)))
+
+    rows = record_model(kind).objects.filter(group=group, is_archived=False).select_related('group')
+    if kind == 'opportunities':
+        rows = rows.select_related('venue', 'contact')
+    records = rows.in_bulk(ids)
+    index = SuppressionIndex(group)
+    if len(records) != len(ids) or any(index.blocked(row) for row in records.values()):
+        return render(request, 'booking/bulk_records.html', {**context, 'stale': True}, status=409)
+
+    impacts = record_deletion.deletion_impacts(group, kind, ids) if action == 'delete' else {}
+    eligible, protected, snapshot = [], [], []
+    for pk in ids:
+        record = records[pk]
+        impact = impacts.get(pk, {})
+        if impact.get('blocked'):
+            protected.append((record, impact))
+            continue
+        eligible.append(record)
+        snapshot.append([pk, record.revision, impact.get('unsent', 0),
+                         [place.pk for place in impact.get('locations', [])]])
+    if confirming and reviewed != snapshot:
+        return render(request, 'booking/bulk_records.html', {**context, 'stale': True}, status=409)
+    form = BlacklistForm(request.POST if confirming else None) if action == 'blacklist' else None
+    if confirming and (form is None or form.is_valid()):
+        if action == 'delete':
+            for record in eligible:
+                record_deletion.delete_record(record, kind, request.user)
+        else:
+            blacklist_records(group, request.user, kind, eligible, form.cleaned_data['reason'])
+        verb = 'Deleted' if action == 'delete' else 'Blacklisted'
+        noun = context['label'] if len(eligible) == 1 else kind
+        messages.success(request, f'{verb} {len(eligible)} {noun}.', extra_tags='booking-bulk')
+        return redirect(back)
+    return render(request, 'booking/bulk_records.html', {
+        **context, 'eligible': eligible, 'protected': protected, 'form': form,
+        'preview': signing.dumps(snapshot, salt=salt, compress=True) if snapshot else '',
+        'unsent': sum(impacts[row.pk]['unsent'] for row in eligible) if impacts else 0,
+        'unlinked': sum(len(impacts[row.pk]['locations']) for row in eligible) if impacts else 0,
+    })
 
 
 @login_required

@@ -1,5 +1,5 @@
 """Remove active Booking records while retaining historical references."""
-from django.db.models import F, Q
+from django.db.models import Count, F, Q
 from django.utils import timezone
 
 from booking.models import (BookingArtistGig, BookingContactLocation, BookingDraft,
@@ -12,26 +12,35 @@ from .records import remember_aliases
 LABELS = {'locations': 'location', 'contacts': 'contact', 'opportunities': 'opportunity'}
 
 
-def deletion_impact(record, kind):
-    group = record.group
+def deletion_impacts(group, kind, ids):
+    """Use the same dependency checks for single deletions and directory selections."""
     field = LABELS[kind]
-    relation = {'venue' if kind == 'locations' else field: record}
-    opportunities = BookingOpportunity.objects.none()
+    key = 'venue_id' if kind == 'locations' else field + '_id'
+    relation = {key + '__in': ids}
+    impacts = {pk: {'opportunities': [], 'gigs': [], 'locations': [], 'in_progress': False, 'unsent': 0}
+               for pk in ids}
     if kind != 'opportunities':
-        opportunities = BookingOpportunity.objects.filter(group=group, is_archived=False,
-            **relation).select_related('venue')
-    gigs = BookingGig.objects.filter(group=group, cancelled_at__isnull=True, **relation)
-    drafts = BookingDraft.objects.filter(group=group, **{field: record})
-    in_progress = drafts.filter(Q(outreach__job__status='processing') | Q(gmail_export__job__status='processing')
-        | Q(outreach__status='sending') | Q(status='gmail_creating')).exists()
-    return {
-        'opportunities': opportunities.order_by('name'),
-        'gigs': gigs.order_by('event_date'),
-        'in_progress': in_progress,
-        'unsent': drafts.filter(status__in=['draft', 'approved', 'gmail_pending']).count(),
-        'locations': record.locations.filter(group=group, is_archived=False).order_by('name')
-            if kind == 'contacts' else [],
-    }
+        opportunities = BookingOpportunity.objects.filter(group=group, is_archived=False, **relation)
+        for row in opportunities.select_related('venue').order_by('name'):
+            impacts[getattr(row, key)]['opportunities'].append(row)
+    for gig in BookingGig.objects.filter(group=group, cancelled_at__isnull=True, **relation).order_by('event_date'):
+        impacts[getattr(gig, key)]['gigs'].append(gig)
+    if kind == 'contacts':
+        links = BookingContactLocation.objects.filter(group=group, contact_id__in=ids,
+            location__group=group, location__is_archived=False).select_related('location')
+        for link in links.order_by('location__name', 'location_id'):
+            impacts[link.contact_id]['locations'].append(link.location)
+    drafts = BookingDraft.objects.filter(group=group, **{field + '__in': ids})
+    processing = drafts.filter(Q(outreach__job__status='processing') | Q(gmail_export__job__status='processing')
+        | Q(outreach__status='sending') | Q(status='gmail_creating'))
+    for pk in processing.values_list(field, flat=True):
+        impacts[pk]['in_progress'] = True
+    pending = drafts.filter(status__in=['draft', 'approved', 'gmail_pending'])
+    for row in pending.values(field).annotate(total=Count('pk')):
+        impacts[row[field]]['unsent'] = row['total']
+    for impact in impacts.values():
+        impact['blocked'] = bool(impact['opportunities'] or impact['gigs'] or impact['in_progress'])
+    return impacts
 
 
 def delete_record(record, kind, actor):

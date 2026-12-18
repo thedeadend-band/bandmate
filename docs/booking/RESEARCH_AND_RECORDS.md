@@ -29,7 +29,21 @@ and contact and removes the opportunity's reminders from the calendar.
 BandMate cancels pending outreach for the record and retains an archived copy
 for history. Existing Gmail drafts and messages stay in Gmail. A deleted
 contact's address can be used again. Existing opt-outs remain in effect.
-Use **Blacklist location** when future outreach should also be blocked.
+### Bulk delete or blacklist
+
+In **Locations**, **Contacts** or **Opportunities**, filter the list, choose
+**Edit** and check individual rows or select the whole current page. The
+action bar shows the count. Changing pages or filters starts a new selection.
+
+Choose **Delete** to review the records. Any records needed for an active
+gig, linked opportunity or email in progress are listed separately and kept.
+Confirm to archive only the eligible records. If the reviewed records change
+before confirmation, review them again.
+
+Choose **Blacklist** to hide records and block outreach. Enter a shared reason
+and confirm. A blacklisted location or contact also hides linked opportunities.
+Blacklisting an opportunity leaves the contact and location available for
+other bookings. Existing Gmail drafts and messages stay in Gmail.
 
 Published application opening dates and verified deadlines require a source URL
 and excerpt identifying the relevant cycle. The application deadline may fall in

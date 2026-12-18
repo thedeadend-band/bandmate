@@ -97,6 +97,79 @@ class ContactLocationTests(TestCase):
         self.assertEqual(self.client.post(edit, {**data, 'contact': other.pk}).status_code, 302)
         self.assertEqual(venue.contacts.get(), other)
 
+    def test_bulk_delete_previews_dependencies_and_only_removes_eligible_records(self):
+        buyer = BookingContact.objects.create(group=self.band, name='City buyer')
+        place = BookingLocation.objects.create(group=self.band, name='Park stage')
+        BookingContactLocation.objects.create(group=self.band, contact=buyer, location=place)
+        fields = dict(group=self.band, venue=place, contact=buyer, event_date=date(2027, 7, 1), event_year=2027)
+        booked = BookingOpportunity.objects.create(name='Summer gig', **fields)
+        gig = BookingGig.objects.create(opportunity=booked, name='Summer gig', **fields)
+        for kind, model, protected, extra in [
+            ('contacts', BookingContact, buyer, {'group': self.band}),
+            ('locations', BookingLocation, place, {'group': self.band}),
+            ('opportunities', BookingOpportunity, booked, fields),
+        ]:
+            with self.subTest(kind=kind):
+                items = [model.objects.create(name=name, **extra) for name in ['One', 'Two', 'Keep']]
+                page = self.client.get(reverse('booking:directory', args=[kind]))
+                self.assertContains(page, 'id="directory-edit"')
+                self.assertContains(page, 'name="selected"', count=4)
+                url = reverse('booking:bulk_records', args=[kind]) + '?page=1&q=Summer'
+                preview = self.client.post(url, {'action': 'delete',
+                    'selected': [protected.pk, items[0].pk, items[1].pk, items[1].pk]})
+                self.assertContains(preview, 'Excluded from deletion (1)')
+                self.assertContains(preview, gig.get_absolute_url())
+                self.assertContains(preview, f'Delete 2 {kind}')
+                self.assertFalse(model.objects.filter(group=self.band, is_archived=True).exists())
+                result = self.client.post(url, {'confirm': 'yes', 'action': 'delete',
+                    'preview': preview.context['preview'], 'selected': [items[2].pk]})
+                self.assertEqual(result.status_code, 302)
+                self.assertIn('?page=1&q=Summer#booking-records', result.url)
+                self.assertCountEqual(model.objects.filter(group=self.band, is_archived=False), [protected, items[2]])
+                self.assertCountEqual(model.objects.filter(group=self.band, deleted_at__isnull=False), items[:2])
+                self.assertContains(self.client.get(result.url), f'Deleted 2 {kind}.')
+
+    def test_bulk_actions_require_valid_scoped_selection_and_stable_preview(self):
+        url = reverse('booking:bulk_records', args=['contacts'])
+        a, b = [BookingContact.objects.create(group=self.band, name=name) for name in ['First', 'Second']]
+        other = BookingContact.objects.create(group=self.other, name='Private buyer')
+        data = {'action': 'delete', 'selected': [a.pk, b.pk]}
+        self.assertEqual(self.client.get(url).status_code, 405)
+        self.assertEqual(self.client.post(reverse('booking:bulk_records', args=['artists']), data).status_code, 404)
+        csrf = Client(enforce_csrf_checks=True)
+        csrf.force_login(self.manager)
+        self.assertEqual(csrf.post(url, data).status_code, 403)
+        for selected in [[], ['x'], ['1'] * 31]:
+            self.assertEqual(self.client.post(url, dict(data, selected=selected)).status_code, 400)
+        self.assertEqual(self.client.post(url, dict(data, selected=[a.pk, other.pk])).status_code, 409)
+        token = self.client.post(url, data).context['preview']
+        confirm = {'action': 'delete', 'confirm': 'yes', 'preview': token}
+        self.assertEqual(self.client.post(url, dict(confirm, action='blacklist', reason='Test')).status_code, 409)
+        self.assertEqual(self.client.post(url, dict(confirm, preview=token + 'x')).status_code, 409)
+        place = BookingLocation.objects.create(group=self.band, name='Newly linked')
+        BookingContactLocation.objects.create(group=self.band, contact=b, location=place)
+        self.assertEqual(self.client.post(url, confirm).status_code, 409)
+        confirm['preview'] = self.client.post(url, data).context['preview']
+        b.revision += 1
+        b.save()
+        self.assertEqual(self.client.post(url, confirm).status_code, 409)
+        self.assertFalse(BookingContact.objects.filter(is_archived=True).exists())
+        self.assertFalse(BookingSuppression.objects.exists())
+
+    def test_bulk_blacklist_requires_reason_and_keeps_unselected_locations_available(self):
+        places = [BookingLocation.objects.create(group=self.band, name=name) for name in ['One', 'Two', 'Keep']]
+        url = reverse('booking:bulk_records', args=['locations'])
+        preview = self.client.post(url, {'action': 'blacklist', 'selected': [places[0].pk, places[1].pk]})
+        self.assertContains(preview, 'name="reason"')
+        confirm = {'action': 'blacklist', 'confirm': 'yes', 'preview': preview.context['preview']}
+        self.assertTrue(self.client.post(url, dict(confirm, reason='  ')).context['form'].errors)
+        self.assertFalse(BookingSuppression.objects.exists())
+        self.assertEqual(self.client.post(url, dict(confirm, reason='No live music')).status_code, 302)
+        self.assertEqual(BookingSuppression.objects.filter(group=self.band, active=True, do_not_contact=True,
+            reason='No live music', created_by=self.manager).count(), 2)
+        self.assertEqual(list(self.client.get(reverse('booking:locations')).context['page']), places[2:])
+        self.assertEqual(self.client.post(url, dict(confirm, reason='Replay')).status_code, 409)
+
     def test_delete_contact_detaches_locations_and_releases_email(self):
         contact = BookingContact.objects.create(group=self.band, name='Former buyer', email='jules@example.org')
         venue = BookingLocation.objects.create(group=self.band, name='Live room')

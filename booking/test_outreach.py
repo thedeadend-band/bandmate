@@ -838,6 +838,46 @@ class OutreachTests(TestCase):
         self.assertNotContains(page, 'Draft a reviewed follow-up')
         self.assertEqual(BookingOutreachMessage.objects.get(pk=message.pk).status, 'sent')
 
+    def check_bulk_blacklist(self, kind):
+        self.login(self.editor)
+        event = BookingOpportunity.objects.get(group=self.a)
+        message = self.approved()
+        record = event if kind == 'opportunities' else event.contact
+        url = reverse('booking:bulk_records', args=[kind])
+        preview = self.client.post(url, {'action': 'blacklist', 'selected': [record.pk]})
+        self.assertEqual(self.client.post(url, {'action': 'blacklist', 'preview': preview.context['preview'],
+            'confirm': 'yes', 'reason': 'Outreach declined'}).status_code, 302)
+        message.refresh_from_db()
+        self.assertEqual(message.status, 'cancelled')
+        self.assertEqual(message.job.status, 'cancelled')
+        self.assertEqual(list(self.client.get(reverse('booking:locations')).context['page']), [event.venue])
+        self.assertFalse(self.client.get(reverse('booking:directory', args=['opportunities'])).context['page'])
+        return event
+
+    def test_bulk_blacklist_opportunity_cancels_mail_and_keeps_contact(self):
+        event = self.check_bulk_blacklist('opportunities')
+        self.assertEqual(list(self.client.get(reverse('booking:contacts')).context['page']), [event.contact])
+
+    def test_bulk_blacklist_contact_cancels_mail_and_hides_opportunity(self):
+        self.check_bulk_blacklist('contacts')
+        self.assertFalse(self.client.get(reverse('booking:contacts')).context['page'])
+
+    def test_bulk_delete_rechecks_processing_mail_before_archiving_any_opportunity(self):
+        self.login()
+        event = BookingOpportunity.objects.get(group=self.a)
+        message = self.approved()
+        other = BookingOpportunity.objects.create(group=self.a, name='Unrelated date', event_year=2027,
+            event_date=date(2027, 8, 1), contact=event.contact, venue=event.venue)
+        url = reverse('booking:bulk_records', args=['opportunities'])
+        selection = {'action': 'delete', 'selected': [other.pk, event.pk]}
+        preview = self.client.post(url, selection)
+        self.assertContains(preview, '1 unsent email will be cancelled')
+        BookingJob.objects.filter(pk=message.job_id).update(status='processing')
+        response = self.client.post(url, {'action': 'delete', 'confirm': 'yes', 'preview': preview.context['preview']})
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(BookingOpportunity.objects.filter(group=self.a, is_archived=True).exists())
+        self.assertContains(self.client.post(url, selection), 'Gmail is processing an email')
+
     def test_location_blacklist_requires_reason_and_blocks_only_this_location(self):
         event = BookingOpportunity.objects.get(group=self.a)
         venue = event.venue
