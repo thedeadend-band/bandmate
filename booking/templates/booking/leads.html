@@ -24,7 +24,7 @@
     <button type="submit" name="action" value="preview_import" class="btn btn-add">Continue</button>
   </form>
   <p>{{ queued_count }} queued · <a href="{% url 'booking:jobs' %}">Go to Jobs</a></p>
-  <div class="feature-table-scroll booking-table">
+  <div class="feature-table-scroll booking-table" id="lead-list">
     <table class="feature-table" aria-label="Leads">
       <thead><tr><th>Submitted</th><th>Lead</th><th>Status</th></tr></thead>
       <tbody>
@@ -35,10 +35,6 @@
       </tbody>
     </table>
   </div>
-  {% if page.has_other_pages %}
-  <p>{% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">Previous</a> · {% endif %}
-    Page {{ page.number }} of {{ page.paginator.num_pages }}
-    {% if page.has_next %} · <a href="?page={{ page.next_page_number }}">Next</a>{% endif %}</p>
-  {% endif %}
+  {% pagination page "Leads" %}
 </div>
 {% endblock %}

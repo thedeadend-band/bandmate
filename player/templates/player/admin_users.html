@@ -9,8 +9,9 @@
   <a href="{% url 'admin_user_add' %}" class="btn btn-add">+ User</a>
 </div>
 
-<div class="admin-list">
-  {% for u in users %}
+{% table_page request users "" "users-list" as table_rows %}
+<div id="users-list" class="admin-list">
+  {% for u in table_rows %}
   <div class="admin-row">
     <div class="admin-row-info">
       <span class="admin-row-name">{{ u|display_name }}</span>
@@ -43,4 +44,5 @@
   </div>
   {% endfor %}
 </div>
+{% pagination table_rows "Users" %}
 {% endblock %}

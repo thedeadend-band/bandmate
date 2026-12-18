@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django import forms
 from django.forms.utils import from_current_timezone
 from django.utils import timezone as django_timezone
+from .record_choices import enable_record_search
 from .services.ai_research import MAX_TARGET_RESULTS
 from .services.records import canonical_url
 
@@ -111,3 +112,4 @@ class GeocodeForm(forms.Form):
         super().__init__(*args, **kwargs)
         from .models import BookingLocation
         self.fields['venue'].queryset = BookingLocation.objects.filter(group=group, is_archived=False)
+        enable_record_search(self.fields['venue'])

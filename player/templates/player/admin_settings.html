@@ -1,4 +1,5 @@
 {% extends "player/base.html" %}
+{% load player_tags %}
 {% block title %}Site-wide Settings – BandMate{% endblock %}
 
 {% block content %}
@@ -18,8 +19,9 @@
     <h2 class="settings-subtitle">Groups</h2>
     <a href="{% url 'admin_group_add' %}" class="btn btn-add">+ Group</a>
   </div>
-  <div class="admin-list">
-    {% for group in groups %}
+  {% table_page request groups "" "groups-list" as table_rows %}
+  <div id="groups-list" class="admin-list">
+    {% for group in table_rows %}
     <div class="admin-row">
       <div class="admin-row-info">
         <span class="admin-row-name">{{ group.name }}</span>
@@ -31,5 +33,6 @@
     <div class="empty-state"><p>No groups configured.</p></div>
     {% endfor %}
   </div>
+  {% pagination table_rows "Groups" %}
 </section>
 {% endblock %}

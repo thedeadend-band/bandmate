@@ -1,9 +1,9 @@
 {% extends "player/base.html" %}
-{% load static %}
+{% load static player_tags %}
 {% block extra_head %}
 {% if headers or kind == 'opportunities' %}<link rel="stylesheet" href="{% static 'booking/contact_activity.css' %}">{% endif %}
 {% if headers or kind == 'opportunities' %}<link rel="stylesheet" href="{% static 'booking/directory.css' %}?v=2">{% endif %}
-{% if bulk_enabled %}<script defer src="{% static 'booking/directory.js' %}"></script>{% endif %}
+{% if bulk_enabled %}<script defer src="{% static 'booking/directory.js' %}?v=2"></script>{% endif %}
 {% if map_locations %}
 <link rel="stylesheet" href="{% static 'booking/vendor/leaflet/leaflet.css' %}">
 <script defer src="{% static 'booking/vendor/leaflet/leaflet.js' %}"></script>
@@ -22,6 +22,7 @@
   </div>
 </div>
 <form method="get" class="feature-actions booking-filters">
+  <input type="hidden" name="per_page" value="{{ page.size }}">
   <label>Search <input name="q" value="{{ query }}" maxlength="200" class="form-input"></label>
   {% if kind == 'locations' %}
     <label>Type
@@ -117,5 +118,5 @@
 </form>
 {% endif %}
 </div>
-{% include "booking/pagination.html" %}
+{% pagination page page_title %}
 {% endblock %}

@@ -2,7 +2,17 @@
 {% block title %}Calendar Change – BandMate{% endblock %}
 {% block content %}<a href="{% url 'calendar' %}" class="back-link">Back to Calendar</a>
 <div class="wiz-content feature-content"><h1 class="page-title">Calendar change: {{ operation.get_status_display }}</h1>
-{% if operation.status == 'pending' or operation.status == 'processing' %}<p>Your reviewed change is queued. It will appear after Google confirms it during synchronization. Refresh this page to check its status.</p>
+{% if operation.action == 'enable' %}
+  {% if operation.status == 'pending' or operation.status == 'processing' %}
+    <p>BandMate will check editing permissions for {{ operation.google_calendar.name }} during the next calendar sync. Refresh this page to check the result.</p>
+  {% elif operation.status == 'succeeded' %}
+    <p>Editing was verified for {{ operation.google_calendar.name }}. Reload Add Gig to see the updated calendar list.</p>
+  {% elif operation.error_code == 'calendar_write_denied' %}
+    <p>Google denied editing. Check that the connected account can change events on this calendar.</p>
+  {% else %}
+    <p>Editing was not enabled. Check the connection and permissions in Manage Calendars.</p>
+  {% endif %}
+{% elif operation.status == 'pending' or operation.status == 'processing' %}<p>Your reviewed change is queued. It will appear after Google confirms it during synchronization. Refresh this page to check its status.</p>
 {% elif operation.status == 'ambiguous' %}<p>Google's result could not be confirmed. No further write will be attempted automatically. Check Google before making another change.</p>
 {% elif operation.status == 'conflict' %}<p>The event changed in Google. Reload the event and compare before submitting a new change.</p>
 {% elif operation.status == 'succeeded' %}<p>Your calendar change was confirmed.</p>

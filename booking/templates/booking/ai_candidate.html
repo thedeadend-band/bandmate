@@ -53,7 +53,9 @@
     {% if not proposal.event_date %}<label>Event date <input type="date" name="event_date" class="form-input" required></label>{% endif %}
     <details{% if error %} open{% endif %}>
       <summary>Assign a booking contact to an unassigned location</summary>
-      <label>Existing contact <select name="contact_id" class="form-input"><option value="">Use suggested or linked contact</option>{% for contact in contacts %}<option value="{{ contact.pk }}">{{ contact.name }}{% if contact.email %} · {{ contact.email }}{% endif %}</option>{% endfor %}</select></label>
+      <label for="existing-contact">Existing contact</label>
+      {% include "booking/widgets/record_search.html" with kind="contacts" select_id="existing-contact" %}
+      <select id="existing-contact" name="contact_id" class="form-input"><option value="">Use suggested or linked contact</option>{% for contact in contacts %}<option value="{{ contact.pk }}">{{ contact.name }}{% if contact.email %} · {{ contact.email }}{% endif %}</option>{% endfor %}</select>
       <label>New contact name <input class="form-input" name="contact_name" maxlength="200"></label>
       <label>New contact email <input class="form-input" name="contact_email" type="email" maxlength="254"></label>
     </details>

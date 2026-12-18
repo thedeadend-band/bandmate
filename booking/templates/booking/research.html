@@ -6,12 +6,13 @@
 <h2>Awaiting review</h2>
 {% if home_configured %}
 <form method="get" class="feature-actions booking-filters">
+  <input type="hidden" name="per_page" value="{{ page.size }}">
   {% include "booking/distance_filter.html" %}
   <button class="btn btn-secondary">Filter</button>
 </form>
 <p>Distance uses the nearest proposed location with coordinates. Clear the filter to see unmapped suggestions.</p>
 {% endif %}
-<div data-review-tables>
+<div id="review-tables" data-review-tables>
 {% for label, candidates, show_actions in review_sections %}
   <h3>{{ label }}</h3>
   <div class="feature-table-scroll booking-table">
@@ -57,6 +58,6 @@
   </div>
 {% endfor %}
 </div>
-{% include "booking/pagination.html" %}
+{% pagination page "Review" %}
 <script defer src="{% static 'booking/review_actions.js' %}?v=2"></script>
 {% endblock %}

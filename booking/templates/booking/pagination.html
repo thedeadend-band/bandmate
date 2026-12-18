@@ -1,7 +1,0 @@
-{% with parameters=page_query|default:"" %}
-<div class="feature-actions">
-  {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}{% if parameters %}&amp;{{ parameters }}{% endif %}{% if headers %}#booking-records{% endif %}">Previous</a>{% endif %}
-  <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
-  {% if page.has_next %}<a href="?page={{ page.next_page_number }}{% if parameters %}&amp;{{ parameters }}{% endif %}{% if headers %}#booking-records{% endif %}">Next</a>{% endif %}
-</div>
-{% endwith %}

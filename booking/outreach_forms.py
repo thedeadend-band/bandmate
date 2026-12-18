@@ -2,6 +2,7 @@ import re
 from django import forms
 from django.core.validators import validate_email
 from .models import BookingContact, BookingEmailTemplate, BookingDraft
+from .record_choices import enable_record_search
 from .services.email_html import clean_body
 
 PLACEHOLDERS = {'band_name', 'band_website', 'venue_name', 'event_name', 'organizer_name', 'prior_contact_context',
@@ -60,6 +61,7 @@ class ComposeForm(forms.Form):
     def __init__(self, *args, group, location_type=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['contact'].queryset = BookingContact.objects.filter(group=group, is_archived=False).exclude(email='')
+        enable_record_search(self.fields['contact'])
         self.fields['template'].queryset = BookingEmailTemplate.objects.filter(group=group, is_archived=False)
         if location_type:
             self.fields['template'].queryset = self.fields['template'].queryset.filter(category=location_type)

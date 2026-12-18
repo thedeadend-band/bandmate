@@ -11,7 +11,7 @@ from booking.permissions import can_manage_connections
 from player.group_permissions import audit, change_role
 from .forms import LocalCalendarForm
 from .models import BandmateLocalCalendar, ConnectedCalendar, GroupCalendarRole, CalendarWriteOperation
-from .permissions import require_calendar_manager, GOOGLE_EVENT_WRITE_SCOPE
+from .permissions import require_calendar_manager, GOOGLE_EVENT_WRITE_SCOPE, GOOGLE_WRITER_ROLES
 
 
 @login_required
@@ -29,9 +29,18 @@ def sources(request):
             audit(group, request.user, 'calendar.local.created', source.pk,
                   new=source.write_enabled)
         return redirect('calendar_integrations:sources')
+    google_calendars = ConnectedCalendar.objects.filter(account__group=group).select_related('account')
+    pending = {(pk, version): op_id for pk, version, op_id in CalendarWriteOperation.objects.filter(
+        group=group, action='enable', status__in=['pending', 'processing']
+    ).values_list('google_calendar_id', 'expected_version', 'pk')}
+    for calendar in google_calendars:
+        calendar.verification_id = pending.get((calendar.pk, str(calendar.policy_version)))
+        calendar.needs_consent = (not calendar.account.is_connected or not calendar.account.refresh_ciphertext
+                                  or GOOGLE_EVENT_WRITE_SCOPE not in calendar.account.granted_scopes)
+        calendar.google_read_only = bool(calendar.access_role and calendar.access_role not in GOOGLE_WRITER_ROLES)
     return render(request, 'calendar_integrations/sources.html', {
         'form': form, 'local_calendars': BandmateLocalCalendar.objects.filter(group=group),
-        'google_calendars': ConnectedCalendar.objects.filter(account__group=group),
+        'google_calendars': google_calendars,
         'can_manage_gmail': can_manage_connections(request.user, group),
         'nav_active': 'calendar',
     })

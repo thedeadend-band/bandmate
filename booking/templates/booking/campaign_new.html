@@ -1,8 +1,8 @@
 {% extends "player/base.html" %}
-{% load static l10n %}
+{% load static l10n player_tags %}
 {% block title %}New email campaign · Outreach{% endblock %}
 {% block extra_head %}
-<link rel="stylesheet" href="{% static 'booking/campaign.css' %}">
+<link rel="stylesheet" href="{% static 'booking/campaign.css' %}?v=2">
 <link rel="stylesheet" href="{% static 'booking/contact_activity.css' %}">
 <link rel="stylesheet" href="{% static 'booking/outreach_editor.css' %}">
 {% endblock %}
@@ -25,9 +25,13 @@
         <h2>1. Choose locations</h2>
         <strong id="selection-count" aria-live="polite"></strong>
       </div>
-      <p class="campaign-note">Only locations with an eligible booking email are listed. Choose one location per email address. Changing filters clears selections outside the results.{% if config.outreach_radius_miles != None %} Your band's outreach limit is {{ config.outreach_radius_miles }} miles.{% endif %}</p>
+      <p class="campaign-note">Only locations with an eligible booking email are listed. Choose one location per email address. Search keeps your selections. Changing type, distance or contact date clears selections outside the results.{% if config.outreach_radius_miles != None %} Your band's outreach limit is {{ config.outreach_radius_miles }} miles.{% endif %}</p>
       <div class="campaign-filters" id="campaign-filters">
         {{ filters.zone }}
+        <div hidden id="campaign-search">
+          <label for="audience-search">Search locations</label>
+          <input type="search" id="audience-search" autocomplete="off" placeholder="Name, city, contact or email">
+        </div>
         <div>{{ filters.type.label_tag }}{{ filters.type }}{{ filters.type.errors }}</div>
         {% if config.home_latitude != None %}
           <div>{{ filters.miles.label_tag }}{{ filters.miles }}{{ filters.miles.errors }}</div>
@@ -49,7 +53,7 @@
         <table class="feature-table" aria-label="Available locations">
           <thead><tr>
             <th scope="col">
-              <input type="checkbox" id="select-visible" aria-label="Select all matching locations" title="Select all matching locations">
+              <input type="checkbox" id="select-visible" aria-label="Select all locations on this page" title="Select all locations on this page">
               <button type="button" data-sort="selected" aria-label="Sort by selection" title="Sort by selection"><span aria-hidden="true"></span></button>
             </th>
             {% for key, label in audience_columns %}
@@ -74,6 +78,7 @@
           </tbody>
         </table>
       </div>
+      {% pagination None "Available locations" %}
       <p id="no-matches" {% if locations %}hidden{% endif %}>No eligible locations match. Check the filters or add a booking contact with an email address to a <a href="{% url 'booking:locations' %}">location</a>.</p>
       <p id="duplicate-warning" class="error-message" role="alert" hidden></p>
     </section>
@@ -114,5 +119,5 @@
 {% endblock %}
 {% block extra_scripts %}
 {% include 'booking/outreach_editor.html' %}
-<script defer src="{% static 'booking/campaign.js' %}"></script>
+<script defer src="{% static 'booking/campaign.js' %}?v=3"></script>
 {% endblock %}

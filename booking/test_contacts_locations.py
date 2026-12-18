@@ -86,7 +86,7 @@ class ContactLocationTests(TestCase):
         for url in [reverse('booking:record_new', args=['locations']), edit]:
             page = self.client.get(url)
             self.assertContains(page, 'aria-controls="id_contact"')
-            self.assertContains(page, 'booking/location_contact.js')
+            self.assertContains(page, 'booking/record_search.js')
             self.assertNotContains(page, 'Archived buyer')
             self.assertNotContains(page, 'Unrelated buyer')
             self.assertLess(page.content.index(b'alex@example.org'), page.content.index(b'zoe@example.org'))
@@ -96,6 +96,57 @@ class ContactLocationTests(TestCase):
         self.assertEqual(venue.contacts.get(), current)
         self.assertEqual(self.client.post(edit, {**data, 'contact': other.pk}).status_code, 302)
         self.assertEqual(venue.contacts.get(), other)
+
+    def test_location_search_for_gigs_opportunities_contacts_and_peers(self):
+        place = BookingLocation.objects.create(group=self.band, name='Pavilion', city='Lakewood', state='WA')
+        BookingLocation.objects.create(group=self.other, name='Foreign venue')
+        BookingLocation.objects.create(group=self.band, name='Archived venue', is_archived=True)
+        contact = BookingContact.objects.create(group=self.band, name='Parks', email='parks@example.org')
+        BookingContactLocation.objects.create(group=self.band, location=place, contact=contact)
+        fields = dict(group=self.band, venue=place, contact=contact, name='Summer concert',
+                      event_date=date(2027, 7, 12), event_year=2027)
+        opportunity = BookingOpportunity.objects.create(**fields)
+        gig = BookingGig.objects.create(**fields)
+        for url, field, selected in [
+            (reverse('booking:record_new', args=['opportunities']), 'venue', False),
+            (reverse('booking:record_edit', args=['opportunities', opportunity.pk]), 'venue', True),
+            (reverse('gig_create'), 'venue', False),
+            (reverse('gig_edit', args=[gig.pk]), 'venue', True),
+            (reverse('booking:record_edit', args=['contacts', contact.pk]), 'locations', True),
+            (reverse('booking:record_new', args=['artists']), 'locations', False),
+            (reverse('booking:record_new', args=['artist_gigs']), 'venue', False),
+        ]:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertContains(response, f'aria-controls="id_{field}"')
+                self.assertContains(response, 'aria-label="Search locations"')
+                self.assertContains(response, 'booking/record_search.js')
+                attr = ' selected' if selected else ''
+                self.assertContains(response, f'<option value="{place.pk}"{attr}>Pavilion · Lakewood, WA</option>')
+                self.assertNotContains(response, 'Foreign venue')
+                self.assertNotContains(response, 'Archived venue')
+        response = self.client.get(reverse('booking:compose', args=[opportunity.pk]))
+        self.assertContains(response, 'aria-label="Search contacts"')
+        self.assertContains(response, 'Parks · parks@example.org')
+        BookingOpportunity.objects.create(**{**fields, 'name': 'Autumn concert', 'event_date': date(2027, 10, 3)})
+        response = self.client.get(reverse('booking:record_detail', args=['opportunities', opportunity.pk]))
+        self.assertContains(response, 'aria-label="Search opportunities"')
+        self.assertContains(response, 'Autumn concert · 10/3/2027')
+        # New contacts can only select unassigned locations.
+        response = self.client.get(reverse('booking:record_new', args=['contacts']))
+        self.assertContains(response, 'aria-controls="id_locations"')
+        self.assertNotContains(response, 'Pavilion')
+
+    def test_merge_search_includes_scoped_targets_beyond_first_200(self):
+        place = BookingLocation.objects.create(group=self.band, name='Current venue')
+        BookingLocation.objects.bulk_create([BookingLocation(group=self.band, name=f'Room {i:03}')
+                                             for i in range(201)])
+        BookingLocation.objects.create(group=self.other, name='Foreign venue')
+        response = self.client.get(reverse('booking:location_detail', args=[place.pk]))
+        self.assertContains(response, 'aria-controls="merge-target"')
+        self.assertContains(response, 'aria-label="Search locations"')
+        self.assertContains(response, 'Room 200')
+        self.assertNotContains(response, 'Foreign venue')
 
     def test_bulk_delete_previews_dependencies_and_only_removes_eligible_records(self):
         buyer = BookingContact.objects.create(group=self.band, name='City buyer')
@@ -482,6 +533,65 @@ class ContactLocationTests(TestCase):
                 result = self.client.get(url, {'sort': key, 'dir': 'desc'})
                 self.assertEqual(list(result.context['page']), [imported, manual, empty])
 
+    def test_page_size_choices_and_bulk_selection_follow_filtered_directory(self):
+        BookingLocation.objects.bulk_create([BookingLocation(group=self.band, name=f'Park {i:03}',
+            latitude=47, longitude=-122) for i in range(103)])
+        BookingLocation.objects.create(group=self.band, name='Another location')
+        url = reverse('booking:locations')
+        for choice, count in [('10', 10), ('25', 25), ('50', 50), ('100', 100), ('all', 103), ('-1', 25)]:
+            with self.subTest(per_page=choice):
+                result = self.client.get(url, {'q': 'Park', 'per_page': choice})
+                self.assertEqual(len(result.context['page']), count)
+                self.assertEqual(len(result.context['map_locations']), 103)
+                self.assertContains(result, 'name="selected"', count=count)
+                self.assertContains(result, 'Rows per page')
+                self.assertNotContains(result, 'Another location')
+        result = self.client.get(url, {'q': 'Park', 'per_page': 50, 'page': 2, 'sort': 'name'})
+        self.assertContains(result, 'Page 2 of 3')
+        self.assertContains(result, '<option value="50" selected>50</option>')
+        self.assertContains(result, '?sort=name&amp;dir=desc&amp;q=Park&amp;per_page=50#booking-records')
+        self.assertContains(result, '?page=3&amp;q=Park&amp;sort=name&amp;dir=asc&amp;per_page=50#booking-records')
+        self.assertContains(result, 'name="per_page" value="50"')
+        self.assertEqual(result.context['page'][0].name, 'Park 050')
+        bulk = reverse('booking:bulk_records', args=['locations'])
+        ids = [str(row.pk) for row in result.context['page']]
+        self.assertEqual(self.client.post(bulk + '?per_page=10', {'action': 'delete', 'selected': ids}).status_code, 400)
+        self.assertContains(self.client.post(bulk + '?per_page=50',
+            {'action': 'delete', 'selected': ids}), 'Delete 50 locations')
+        ids = BookingLocation.objects.filter(group=self.band, name__startswith='Park').values_list('pk', flat=True)
+        self.assertContains(self.client.post(bulk + '?per_page=all',
+            {'action': 'blacklist', 'selected': ','.join(map(str, ids))}), 'Blacklist 103 locations')
+        empty = self.client.get(url, {'q': 'missing', 'per_page': 'all', 'page': 7})
+        self.assertContains(empty, 'Page 1 of 1')
+        self.assertContains(empty, '<option value="all" selected>All</option>')
+
+    def test_leads_and_review_use_shared_page_controls(self):
+        from .models import BookingLead
+        BookingLead.objects.bulk_create([BookingLead(group=self.band, text=f'Tip {i}') for i in range(55)])
+        leads = reverse('booking:leads')
+        self.assertContains(self.client.get(leads, {'per_page': 10, 'page': 3}), 'Page 3 of 6')
+        page = self.client.get(leads, {'per_page': 'all'})
+        self.assertEqual(len(page.context['page']), 55)
+        self.assertContains(page, 'Page 1 of 1')
+        review = self.client.get(reverse('booking:research'), {'per_page': '100'})
+        self.assertContains(review, '<option value="100" selected>100</option>')
+
+    def test_blacklist_tables_page_independently(self):
+        for model in [BookingLocation, BookingContact]:
+            for i in range(12):
+                record = model.objects.create(group=self.band, name=f'{model.__name__} {i:02}')
+                BookingSuppression.objects.create(group=self.band, kind='identity', value=str(record.identity),
+                    reason='Closed')
+        response = self.client.get(reverse('booking:blacklist'), {
+            'locations_page': 2, 'locations_per_page': '10', 'contacts_per_page': 'all'})
+        self.assertContains(response, 'Page 2 of 2')
+        self.assertNotContains(response, 'BookingLocation 00')
+        self.assertContains(response, 'BookingLocation 10')
+        self.assertContains(response, 'BookingContact 00')
+        self.assertContains(response, 'BookingContact 11')
+        self.assertContains(response, 'name="contacts_per_page" value="all"')
+        self.assertContains(response, 'name="locations_page" value="2"')
+
     def test_location_type_filters_table_and_map_and_survives_sorting_and_pagination(self):
         BookingSettings.objects.filter(group=self.band).update(home_latitude=0, home_longitude=0)
         BookingLocation.objects.bulk_create([BookingLocation(group=self.band, name=f'Park {i:02}',
@@ -498,7 +608,7 @@ class ContactLocationTests(TestCase):
         self.assertContains(page, '?sort=name&amp;dir=asc&amp;q=Park&amp;miles=15&amp;type=concert_series#booking-records')
         self.assertContains(page, '?page=2&amp;q=Park&amp;miles=15&amp;type=concert_series&amp;sort=name&amp;dir=desc')
         second = self.client.get(url, {**params, 'page': 2})
-        self.assertEqual([row.name for row in second.context['page']], ['Park 00'])
+        self.assertEqual([row.name for row in second.context['page']], [f'Park {i:02}' for i in range(5, -1, -1)])
         self.assertEqual(self.client.get(url, {'type': 'festival'}).context['page'].paginator.count, 1)
         self.assertEqual(self.client.get(url, {'type': 'invalid'}).context['page'].paginator.count, 33)
 
@@ -512,7 +622,7 @@ class ContactLocationTests(TestCase):
         self.assertEqual(page.context['page'][0].capacity, 31)
         self.assertContains(page, '?page=2&amp;q=Room&amp;miles=15&amp;sort=capacity&amp;dir=desc#booking-records')
         page = self.client.get(url, {**params, 'page': 2})
-        self.assertEqual([row.capacity for row in page.context['page']], [1, 0])
+        self.assertEqual([row.capacity for row in page.context['page']], list(range(6, -1, -1)))
         self.assertContains(page, '?sort=capacity&amp;dir=asc&amp;q=Room&amp;miles=15#booking-records')
 
     def test_connection_settings_require_a_site_admin_in_the_band(self):

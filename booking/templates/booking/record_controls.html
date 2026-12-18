@@ -1,4 +1,15 @@
 <p>Record identity: <code>{{ record.identity }}</code>. Use this identity in the <a href="{% url 'booking:suppressions' %}">blacklist</a> to preserve suppression across renames.</p>
 <details><summary>Merge into another record</summary><p>Related records and evidence move to the selected target. This record is archived; the target's name and notes remain authoritative. Retained aliases preserve blacklist matches.</p>
-<form method="post" action="{% url 'booking:record_merge' kind record.pk %}" class="wiz-form">{% csrf_token %}<label for="merge-target">Target record</label><select id="merge-target" name="target" required><option value="">Choose a record</option>{% for target in merge_targets %}<option value="{{ target.pk }}">{{ target.name }}{% if target.event_year %} · {{ target.event_year }}{% endif %}</option>{% endfor %}</select>
+<form method="post" action="{% url 'booking:record_merge' kind record.pk %}" class="wiz-form">
+  {% csrf_token %}
+  <label for="merge-target">Target record</label>
+  {% if kind == "locations" or kind == "contacts" or kind == "opportunities" %}
+    {% include "booking/widgets/record_search.html" with select_id="merge-target" %}
+  {% endif %}
+  <select id="merge-target" class="form-input" name="target" required>
+    <option value="">Choose a record</option>
+    {% for pk, label in merge_targets %}
+      <option value="{{ pk }}">{{ label }}</option>
+    {% endfor %}
+  </select>
 <label><input type="checkbox" name="confirm" value="yes" required> I reviewed both records and want to merge them.</label><button class="btn btn-secondary">Merge records</button></form></details>

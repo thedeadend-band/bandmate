@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError
 from django.db.models.functions import Lower
 from .models import (BookingLocation, BookingContact, BookingContactLocation, BookingOpportunity, BookingFollowUp,
                      BookingSuppression, BookingArtistReference, BookingArtistGig, BookingManualOutreach)
+from .record_choices import enable_record_search
 from .services.records import canonical_url, normalized
 
 
@@ -44,6 +45,7 @@ class RecordForm(forms.ModelForm):
         for name, field in self.fields.items():
             if isinstance(field, forms.ModelChoiceField):
                 field.queryset = field.queryset.filter(group_memberships__group=group, is_active=True).distinct() if field.queryset.model == User else field.queryset.filter(group=group, is_archived=False)
+                enable_record_search(field)
             if isinstance(field, forms.DateField):
                 field.widget = forms.DateInput(attrs={'type': 'date'}, format='%Y-%m-%d')
             if isinstance(field.widget, forms.Textarea):
@@ -77,19 +79,8 @@ class ContactForm(RecordForm):
             self.initial['locations'] = self.instance.locations.filter(group=group, is_archived=False)
 
 
-class LocationContactSelect(forms.Select):
-    template_name = 'booking/widgets/location_contact_select.html'
-
-
-class LocationContactChoice(forms.ModelChoiceField):
-    widget = LocationContactSelect
-
-    def label_from_instance(self, contact):
-        return f'{contact.name} · {contact.email}' if contact.email else contact.name
-
-
 class LocationForm(RecordForm):
-    contact = LocationContactChoice(
+    contact = forms.ModelChoiceField(
         queryset=BookingContact.objects.order_by(Lower('name'), Lower('email'), 'pk'),
         required=False, label='Booking contact', empty_label='No booking contact')
 
@@ -153,6 +144,7 @@ class ArtistGigForm(RecordForm):
     class Meta:
         model = BookingArtistGig
         fields = COMMON + ['artist', 'venue', 'event_date', 'source_excerpt']
+        labels = {'venue': 'Location'}
 
 
 FORMS = {'locations': LocationForm, 'contacts': ContactForm, 'opportunities': OpportunityForm, 'artists': ArtistForm, 'artist_gigs': ArtistGigForm}

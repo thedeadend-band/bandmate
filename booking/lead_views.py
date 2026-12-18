@@ -3,13 +3,13 @@ from django.contrib import messages
 from django.core import signing
 from django.core.exceptions import ValidationError
 from django.contrib.auth.decorators import login_required
-from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import F
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
 
 from player.group_permissions import audit
+from player.pagination import table_page
 from .models import BookingLead
 from .permissions import require_booking
 from .services.ai_research import pending_leads
@@ -101,4 +101,4 @@ def leads(request):
         return redirect('booking:leads')
     rows = BookingLead.objects.filter(group=group).order_by(F('processed_at').desc(nulls_first=True), 'pk')
     return render(request, 'booking/leads.html', {'nav_active': 'booking', 'form': form, 'import_form': import_form,
-        'page': Paginator(rows, 50).get_page(request.GET.get('page')), 'queued_count': pending_leads(group).count()})
+        'page': table_page(request, rows, anchor='lead-list'), 'queued_count': pending_leads(group).count()})

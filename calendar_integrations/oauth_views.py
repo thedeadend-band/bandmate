@@ -130,6 +130,9 @@ def callback(request):
             if GOOGLE_EVENT_WRITE_SCOPE not in scopes:
                 account.calendars.update(write_enabled=False)
             audit(state.group, request.user, 'calendar.oauth.connected', account.pk)
+        # Editing consent is account-wide. The manager still chooses which calendars to enable.
+        if state.target_calendar_id:
+            return redirect('calendar_integrations:sources')
         return redirect('calendar_integrations:google_accounts')
     except Exception:
         # OAuth callback query contains an authorization code: no raw error/trace logging.

@@ -71,7 +71,7 @@ def edit(request, gig_id=None):
     calendars = gig_workflow.writable_calendars(request.user, group)
     data = request.POST if request.method == 'POST' else None
     form = GigForm(data, group=group, instance=gig)
-    form.set_calendars(calendars)
+    form.set_calendars(calendars, request)
     linked = bool(gig_id and gig.publications.filter(linked=True).exists())
     if linked:
         form.fields.pop('calendar')
@@ -128,7 +128,7 @@ def confirm(request, opportunity_id):
         return redirect(existing)
     calendars = gig_workflow.writable_calendars(request.user, group)
     form = GigCalendarForm(request.POST if request.method == 'POST' else None)
-    form.set_calendars(calendars)
+    form.set_calendars(calendars, request)
     if request.method == 'POST' and form.is_valid():
         try:
             with transaction.atomic():

@@ -851,6 +851,7 @@ class ManualAIResearchTests(TestCase):
         candidate = BookingCandidate.objects.get(run=run)
         response = self.confirm(candidate)
         self.assertContains(response, 'Choose or enter a booking contact')
+        self.assertContains(response, 'aria-controls="existing-contact"')
         self.assertFalse(BookingLocation.objects.exists())
         self.assertFalse(BookingOpportunity.objects.exists())
         self.assertEqual(self.client.post(reverse('booking:candidate', args=[candidate.pk]),

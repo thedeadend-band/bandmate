@@ -15,8 +15,9 @@
 </div>
 
 {% if queue_jobs %}
-<div class="songs-grid">
-  {% for job in queue_jobs %}
+{% table_page request queue_jobs "" "queue_jobs-list" as table_rows %}
+<div id="queue_jobs-list" class="songs-grid">
+  {% for job in table_rows %}
   <div class="song-row"{% if job.queue_kind == 'stem' %} data-job-id="{{ job.pk }}"{% elif job.status == 'queued' or job.status == 'processing' %} data-pitch-status-url="{{ job.status_url }}"{% endif %}>
     <div class="song-card queue-card queue-card-{{ job.status }}">
       <div class="song-icon">
@@ -98,6 +99,7 @@
   </div>
   {% endfor %}
 </div>
+{% pagination table_rows "Queue" %}
 {% else %}
 <div class="empty-state">
   <h3>Queue is empty</h3>

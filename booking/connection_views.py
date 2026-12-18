@@ -386,8 +386,8 @@ def usage(request):
         'models': rows.values('model').annotate(requests=Count('pk'), cost=Sum('estimated_usd')).order_by('model'),
         'categories': rows.values('task_type').annotate(requests=Count('pk'), cost=Sum('estimated_usd')).order_by('task_type'),
         'daily': daily, 'remaining': max(0, config.monthly_budget_usd-committed),
-        'jobs': BookingJob.objects.filter(group=request.active_group).order_by('-created_at')[:100],
-        'entries': rows.order_by('-created_at')[:50],
+        'jobs': BookingJob.objects.filter(group=request.active_group).order_by('-created_at', '-pk'),
+        'entries': rows.order_by('-created_at', '-pk'),
         'reserved': BookingBudgetReservation.objects.filter(group=request.active_group,
             status__in=['reserved', 'started']).aggregate(total=Sum('authorized_usd'))['total'] or 0})
 

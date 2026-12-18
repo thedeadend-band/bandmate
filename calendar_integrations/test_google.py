@@ -315,6 +315,52 @@ class GoogleCalendarTests(TestCase):
         self.assertEqual(op.status, 'failed')
         self.provider.write.assert_not_called()
 
+    def test_gig_calendar_requires_consent_and_per_calendar_verification(self):
+        self.calendar.write_enabled = False
+        self.calendar.last_synced_at = timezone.now()
+        self.calendar.save()
+        self.account.granted_scopes = list(GOOGLE_READ_SCOPES)
+        self.account.save()
+        second = ConnectedCalendar.objects.create(account=self.account, name='Rehearsals',
+            external_calendar_id='other-room', access_role='reader')
+        sources = reverse('calendar_integrations:sources')
+        add_gig = reverse('gig_create')
+        option = f'value="google:{self.calendar.pk}"'
+        page = self.client.get(add_gig)
+        self.assertContains(page, 'No calendar is ready for gigs')
+        self.assertNotContains(page, option)
+        page = self.client.get(sources)
+        self.assertContains(page, 'Authorize Google event editing')
+        self.assertNotContains(page, 'Verify permissions and enable editing')
+        self.assertContains(page, 'read-only access')
+
+        params = self.start_oauth(self.calendar)
+        self.assertIn(GOOGLE_EVENT_WRITE_SCOPE, params['scope'][0].split())
+        with patch('calendar_integrations.oauth_views.exchange_code', return_value={
+                'access_token': 'access', 'refresh_token': 'refresh',
+                'scope': ' '.join([*GOOGLE_READ_SCOPES, GOOGLE_EVENT_WRITE_SCOPE]),
+        }), patch('calendar_integrations.oauth_views.identity', return_value={
+                'email': self.account.email, 'email_verified': True,
+        }), patch('calendar_integrations.oauth_views.calendar_list_from_token', return_value=[]):
+            callback = self.client.get(reverse('calendar_integrations:google_callback'),
+                {'state': params['state'][0], 'code': 'code'})
+        self.assertRedirects(callback, sources)
+        self.assertContains(self.client.get(sources), 'Verify permissions and enable editing')
+        response = self.client.post(reverse('calendar_integrations:write_mode', args=['google', self.calendar.pk]),
+            {'write_enabled': 'true'})
+        self.assertContains(self.client.get(response.url), 'next calendar sync')
+        self.assertContains(self.client.get(sources), 'Verification pending')
+        self.assertNotContains(self.client.get(add_gig), option)
+        process_operation(CalendarWriteOperation.objects.get(), self.provider)
+        page = self.client.get(add_gig)
+        self.assertContains(page, option)
+        self.assertNotContains(page, f'value="google:{second.pk}"')
+        modes = {item['name']: item['mode'] for item in self.client.get(reverse('calendar')).context['calendar_sources']}
+        self.assertEqual(modes['Google'], 'Can add gigs')
+        self.assertEqual(modes['Rehearsals'], 'View only')
+        self.assertContains(self.client.get(response.url), 'Editing was verified')
+        self.provider.write.assert_not_called()
+
     def test_write_policy_enable_checks_live_acl_and_stale_disable(self):
         self.calendar.write_enabled = False
         self.calendar.save()

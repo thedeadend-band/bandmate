@@ -1,0 +1,22 @@
+<nav class="table-pagination" aria-label="{{ label }} pagination"{% if page == None %} data-client-pagination hidden{% endif %}>
+  {% if page != None %}
+    <form method="get" action="{{ page.anchor }}">
+      {% for key, value in page.filters.items %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+  {% endif %}
+  <label>Rows per page
+    <select class="form-input" {% if page != None %}name="{{ page.size_key }}" onchange="this.form.requestSubmit()"{% endif %}>
+      {% for value in sizes %}<option value="{{ value }}"{% if size == value %} selected{% endif %}>{{ value|capfirst }}</option>{% endfor %}
+    </select>
+  </label>
+  {% if page != None %}
+    <noscript><button class="btn btn-secondary">Apply</button></noscript>
+    </form>
+    {% if page.previous_url %}<a href="{{ page.previous_url }}">Previous</a>{% endif %}
+    <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+    {% if page.next_url %}<a href="{{ page.next_url }}">Next</a>{% endif %}
+  {% else %}
+    <button type="button" data-previous>Previous</button>
+    <span role="status" data-page-number></span>
+    <button type="button" data-next>Next</button>
+  {% endif %}
+</nav>

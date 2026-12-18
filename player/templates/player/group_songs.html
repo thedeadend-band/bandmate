@@ -1,10 +1,12 @@
 {% extends "player/base.html" %}
+{% load player_tags %}
 {% block title %}Add Songs – BandMate{% endblock %}
 {% block content %}
 <div class="section-header"><h1 class="page-title">Songs</h1></div>
 {% if available_songs %}
-<div class="songs-grid compact-song-grid">
-  {% for song in available_songs %}
+{% table_page request available_songs "" "available_songs-list" as table_rows %}
+<div id="available_songs-list" class="songs-grid compact-song-grid">
+  {% for song in table_rows %}
   <div class="song-row">
     <div class="song-card">
       <div class="song-icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
@@ -30,6 +32,7 @@
   </div>
   {% endfor %}
 </div>
+{% pagination table_rows "Songs" %}
 {% else %}
 <div class="empty-state"><h3>All songs have been added</h3><p>New Song Wizard additions will appear here.</p></div>
 {% endif %}

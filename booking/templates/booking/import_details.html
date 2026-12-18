@@ -1,3 +1,4 @@
+{% load player_tags %}
 <details>
   <summary>Imported details · {{ fields|length }} fields</summary>
   <div class="feature-table-scroll booking-table">
@@ -9,4 +10,5 @@
       </tbody>
     </table>
   </div>
+  {% pagination None "Imported details" %}
 </details>

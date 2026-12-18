@@ -1,6 +1,5 @@
 import json
 from datetime import timedelta
-from urllib.parse import urlencode
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError
@@ -12,6 +11,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from django.core.serializers.json import DjangoJSONEncoder
 from calendar_integrations.services.google import ProviderError
 from player.group_permissions import audit
+from player.pagination import table_page
 from .models import (BookingMembershipRole, BookingResearchRun, BookingAISchedule, BookingAICycle, BookingCandidate,
     BookingOpportunity, BookingContact, BookingConversationReference, BookingJob, BookingAIUsage, BookingSettings)
 from .permissions import require_booking, can_manage_connections
@@ -40,17 +40,15 @@ def research(request):
         if not index.blocks_proposal(c.proposed, title=c.title)
         and (not c.proposed.get('kind') or not proposal_is_blocked(index, c.proposed,
             c.source_ref if c.source_type in ('ai_search', 'lead_import') else ''))]
-    from django.core.paginator import Paginator
     config = BookingSettings.objects.get(group=request.active_group)
     candidates, error = distance_filter(candidates, config, request.GET.get('miles', '').strip())
-    page = Paginator(candidates, 30).get_page(request.GET.get('page'))
+    page = table_page(request, candidates, anchor='review-tables')
     review_sections = [(label, [candidate for candidate in page if candidate.proposed.get('kind', '') == kind],
         bool(kind) and role in EDIT_ROLES)
         for kind, label in [('peer', 'Peers'), ('location', 'Locations'), ('contact', 'Contacts'),
                             ('opportunity', 'Opportunities'), ('', 'Other sources')]]
     return render(request, 'booking/research.html', {'nav_active': 'booking',
         'home_configured': config.home_latitude is not None, 'distance_error': error,
-        'page_query': urlencode({'miles': request.GET['miles']}) if request.GET.get('miles') else '',
         'page': page, 'review_sections': review_sections, 'structured_review_kinds': (*AI_RESEARCH_KINDS, 'lead_import')})
 
 
@@ -106,7 +104,7 @@ def jobs(request):
         'has_queued_leads': pending_leads(group).exists(),
         'ai_jobs': [(kind, description, kind in active_kinds, RESULT_TYPES.get(kind, ('', ''))[1])
             for kind, description in AI_SEARCH_JOBS.items()],
-        'runs': BookingResearchRun.objects.filter(group=request.active_group).order_by('-created_at')[:20],
+        'runs': BookingResearchRun.objects.filter(group=request.active_group).order_by('-created_at', '-pk'),
         'automation_form': form, 'automation': schedule,
         'latest_cycle': BookingAICycle.objects.filter(schedule=schedule).order_by('-pk').first() if schedule else None,
         'max_target_results': MAX_TARGET_RESULTS})

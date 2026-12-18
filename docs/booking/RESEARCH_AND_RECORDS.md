@@ -14,6 +14,12 @@ and preserves old suppression matches through aliases.
 Opportunities from different years cannot merge. Starting next year's edition
 copies basic identity/relationships but no dates or date evidence.
 
+Use the search box above a selector to narrow locations by name, city or
+state, contacts by name or email, and opportunity merge targets by name or
+date. Searching keeps the current selection. Choose a result from the list
+to change the link. On a gig or opportunity, the selected location determines
+the booking contact.
+
 ### Delete a location, contact or opportunity
 
 Choose **Delete** beside **Edit** on the record page. Review the affected
@@ -31,9 +37,11 @@ for history. Existing Gmail drafts and messages stay in Gmail. A deleted
 contact's address can be used again. Existing opt-outs remain in effect.
 ### Bulk delete or blacklist
 
-In **Locations**, **Contacts** or **Opportunities**, filter the list, choose
-**Edit** and check individual rows or select the whole current page. The
-action bar shows the count. Changing pages or filters starts a new selection.
+In **Locations**, **Contacts** or **Opportunities**, filter the list and use
+**Rows per page** below the table to show 10, 25 (the default), 50, 100 or
+**All** matching records. Choose **Edit** and check individual rows or select
+the whole current page. The action bar shows the count. Changing pages, page
+size or filters starts a new selection.
 
 Choose **Delete** to review the records. Any records needed for an active
 gig, linked opportunity or email in progress are listed separately and kept.

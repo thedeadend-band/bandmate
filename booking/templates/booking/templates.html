@@ -21,10 +21,11 @@
     <p>Connect Gmail to start an email campaign. {% if user.is_staff %}<a href="{% url 'admin_home' %}#gmail-settings">Open Gmail settings</a>{% else %}Ask a site admin to connect this band’s mailbox in Settings.{% endif %}</p>
   {% endif %}
   {% if campaigns %}
-    <div class="feature-table-scroll">
+    {% table_page request campaigns "campaigns" "email-campaigns" as table_rows %}
+    <div id="email-campaigns" class="feature-table-scroll">
       <table class="feature-table" aria-label="Email campaigns">
         <thead><tr><th>Campaign</th><th>Created</th><th>Locations</th><th>Gmail drafts</th><th>Sent</th><th>Actions</th></tr></thead>
-        <tbody>{% for campaign in campaigns %}
+        <tbody>{% for campaign in table_rows %}
           <tr><td><a href="{% url 'booking:campaign' campaign.pk %}">{{ campaign.name }}</a></td>
             <td>{% local_timestamp campaign.created_at %}</td><td>{{ campaign.total }}</td>
             <td>{{ campaign.saved }}</td><td>{{ campaign.sent }}</td>
@@ -32,6 +33,7 @@
         {% endfor %}</tbody>
       </table>
     </div>
+    {% pagination table_rows "Email campaigns" %}
   {% endif %}
 </section>
 <section class="booking-panel" id="epk">
@@ -47,10 +49,11 @@
     <h2>Email templates</h2>
     <a class="btn btn-add" href="{% url 'booking:template_new' %}">+ Email template</a>
   </div>
-  <div class="feature-table-scroll">
+  {% table_page request rows "templates" "email-templates" as table_rows %}
+  <div id="email-templates" class="feature-table-scroll">
     <table class="feature-table">
       <thead><tr><th>Template</th><th>Location type</th><th>Version</th><th>Actions</th></tr></thead>
-      <tbody>{% for row in rows %}
+      <tbody>{% for row in table_rows %}
         <tr>
           <td><a href="{% url 'booking:template_edit' row.pk %}">{{ row.name }}</a></td>
           <td>{{ row.get_category_display }}</td>
@@ -60,5 +63,6 @@
       {% empty %}<tr><td colspan="4">No email templates yet.</td></tr>{% endfor %}</tbody>
     </table>
   </div>
+  {% pagination table_rows "Email templates" %}
 </section>
 {% endblock %}

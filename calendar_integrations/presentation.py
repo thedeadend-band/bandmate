@@ -2,6 +2,7 @@ from zoneinfo import ZoneInfo
 from django.urls import reverse
 from player.group_permissions import can_access_band
 from .models import BandmateLocalCalendar, ConnectedCalendar, LocalEvent, GoogleEvent
+from .permissions import source_write_allowed
 
 
 def calendar_data(user, group, start, end):
@@ -15,7 +16,7 @@ def calendar_data(user, group, start, end):
         for calendar in calendars:
             source_id = f'{kind}:{calendar.pk}'
             sources.append({'id': source_id, 'name': calendar.name, 'color': calendar.color,
-                'mode': 'View only', 'kind': kind,
+                'mode': 'Can add gigs' if source_write_allowed(user, group, calendar) else 'View only', 'kind': kind,
                 'last_synced_at': calendar.last_synced_at.isoformat() if kind == 'google' and calendar.last_synced_at else '',
                 'last_error': calendar.last_error_code if kind == 'google' else ''})
             for event in model.objects.filter(calendar=calendar, is_deleted=False, starts_at__lte=end, ends_at__gte=start):

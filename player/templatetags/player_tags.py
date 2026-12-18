@@ -5,10 +5,18 @@ from django.utils import timezone
 from django.utils.formats import date_format
 from django.utils.html import format_html
 
+from player.pagination import DEFAULT_SIZE, PAGE_SIZES, table_page
 from player.user_display import user_display_name
 
 
 register = template.Library()
+register.simple_tag(table_page)
+
+
+@register.inclusion_tag('player/pagination.html')
+def pagination(page, label):
+    return {'page': page, 'label': label, 'sizes': PAGE_SIZES,
+            'size': page.size if page is not None else DEFAULT_SIZE}
 
 
 @register.filter

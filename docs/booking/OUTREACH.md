@@ -31,7 +31,10 @@ options. Existing send-only grants continue to support reviewed sends.
    apply. Select one location per address. Filters use location type, straight-line
    miles from home and the most recent email or manual outreach date.
    **Never contacted** includes addresses with no recorded activity. A miles
-   filter excludes unmapped locations.
+   filter excludes unmapped locations. The header checkbox selects the current
+   page. Search by location, city, contact name or email. Selections carry over
+   when you search, change pages, change page size or sort. Changing the type,
+   distance or contact date filter clears selections outside the new results.
 2. Choose a saved template for each selected location type or write a shared
    message with placeholders. The location supplies both `{{venue_name}}` and
    `{{event_name}}`. The booking contact supplies `{{contact_name}}` and

@@ -4,9 +4,37 @@
 <a href="{% url 'calendar' %}" class="back-link">Back to Calendar</a>
 <div class="wiz-content feature-content"><h1 class="page-title">Calendar settings · {{ active_group.name }}</h1>
 <h2>Google calendars</h2><p><a href="{% url 'calendar_integrations:google_accounts' %}" class="btn btn-add">Connect or select Google calendars</a></p>
-{% for calendar in google_calendars %}<p>{{ calendar.name }} · {% if calendar.write_enabled %}Editing enabled{% else %}View only{% endif %}{% if calendar.last_error_code %} · {{ calendar.last_error_code }}{% endif %}</p>
-{% if not calendar.write_enabled %}<form method="post" action="{% url 'calendar_integrations:google_connect' %}">{% csrf_token %}<input type="hidden" name="calendar" value="{{ calendar.pk }}"><button type="submit" class="btn btn-secondary">Authorize Google event editing</button></form>{% endif %}
-<form method="post" action="{% url 'calendar_integrations:write_mode' 'google' calendar.pk %}">{% csrf_token %}<input type="hidden" name="write_enabled" value="{% if calendar.write_enabled %}false{% else %}true{% endif %}"><button type="submit" class="btn btn-secondary">{% if calendar.write_enabled %}Disable editing{% else %}Verify permissions and enable editing{% endif %}</button></form>{% endfor %}
+{% if google_calendars %}
+<p>To add gigs, authorize event editing once per Google account. Then verify each calendar you want to use. BandMate checks permissions during the next calendar sync.</p>
+{% endif %}
+{% for calendar in google_calendars %}
+<section class="booking-panel">
+  <h3>{{ calendar.name }}</h3>
+  <p>{{ calendar.account.email }} · {% if calendar.verification_id %}Verification pending{% elif calendar.write_enabled and not calendar.needs_consent and not calendar.google_read_only and calendar.is_enabled %}Editing enabled{% else %}View only{% endif %}</p>
+  {% if calendar.last_error_code %}<p>{{ calendar.last_error_code }}</p>{% endif %}
+  {% if calendar.google_read_only %}
+    <p>This Google account has read-only access. Ask the calendar owner for permission to change events, then verify again.</p>
+  {% endif %}
+  {% if calendar.verification_id %}
+    <a href="{% url 'calendar_events:operation' calendar.verification_id %}">Check verification status</a>
+  {% elif calendar.needs_consent %}
+    <form method="post" action="{% url 'calendar_integrations:google_connect' %}">
+      {% csrf_token %}<input type="hidden" name="calendar" value="{{ calendar.pk }}">
+      <button type="submit" class="btn btn-secondary">Authorize Google event editing</button>
+    </form>
+  {% endif %}
+  {% if calendar.write_enabled or calendar.verification_id or not calendar.needs_consent %}
+    <form method="post" action="{% url 'calendar_integrations:write_mode' 'google' calendar.pk %}">
+      {% csrf_token %}
+      {% if calendar.write_enabled or calendar.verification_id %}
+        <button type="submit" class="btn btn-secondary" name="write_enabled" value="false">{% if calendar.verification_id %}Cancel verification{% else %}Disable editing{% endif %}</button>
+      {% else %}
+        <button type="submit" class="btn btn-secondary" name="write_enabled" value="true">Verify permissions and enable editing</button>
+      {% endif %}
+    </form>
+  {% endif %}
+</section>
+{% endfor %}
 {% if can_manage_gmail %}
 <h2>Gmail</h2>
 <p>Connect the band's Gmail mailbox for Booking. You can use the same Google account for Calendar and Gmail.</p>

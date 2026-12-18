@@ -22,8 +22,9 @@
 </div>
 
 {% if setlists %}
-<div class="songs-grid compact-song-grid">
-  {% for sl in setlists %}
+{% table_page request setlists "" "setlists-list" as table_rows %}
+<div id="setlists-list" class="songs-grid compact-song-grid">
+  {% for sl in table_rows %}
   <div class="setlist-row">
     <a href="{% url 'setlist_player' sl.pk %}" class="song-card setlist-card">
       <div class="song-icon setlist-icon">
@@ -70,6 +71,7 @@
   </div>
   {% endfor %}
 </div>
+{% pagination table_rows "Setlists" %}
 {% else %}
 <div class="empty-state empty-state-sm">
   <p>No setlists yet. Create one to build a set of songs for your gig.</p>

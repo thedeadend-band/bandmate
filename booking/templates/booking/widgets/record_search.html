@@ -1,0 +1,7 @@
+{% load static %}
+<input hidden type="search" class="form-input" autocomplete="off" data-record-search
+       aria-label="Search {{ kind }}" aria-controls="{{ select_id }}"
+       placeholder="Search {{ kind }} by {% if kind == 'contacts' %}name or email{% elif kind == 'locations' %}name, city or state{% else %}name or date{% endif %}"
+       style="margin-bottom: 8px">
+<small role="status"></small>
+<script type="module" src="{% static 'booking/record_search.js' %}"></script>

@@ -1493,7 +1493,7 @@ def admin_group_edit(request, group_id=None):
 @require_GET
 def admin_settings(request):
     return render(request, 'player/admin_settings.html', {
-        'groups': Group.objects.annotate(member_count=Count('memberships')),
+        'groups': Group.objects.annotate(member_count=Count('memberships')).order_by('name', 'pk'),
         'nav_active': 'settings',
     })
 

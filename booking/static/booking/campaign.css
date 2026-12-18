@@ -90,7 +90,7 @@
   }
   .campaign-audience thead { position: sticky; top: 0; z-index: 1; }
   .campaign-audience th:first-child { display: flex; align-items: center; gap: 12px; }
-  .campaign-audience th:first-child::after { content: 'Select all matching locations'; }
+  .campaign-audience th:first-child::after { content: 'Select all on this page'; }
   .campaign-audience th:not(:first-child), .campaign-audience [data-sort] { display: none; }
   .campaign-audience thead tr { display: block; }
   .campaign-audience tbody tr {

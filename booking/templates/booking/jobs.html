@@ -28,6 +28,7 @@
 {% endif %}
 {% endfor %}
 </tbody></table></div>
+{% pagination None "Manual runs" %}
 <h2>Automated Runs</h2>
 <p>Lead Search (when leads are queued) → Peer Search → Location Search → Opportunity Search. The run limit is split equally among these searches. Scheduled searches rotate through local source types and nearby towns within the run budget.</p>
 {% if automation and automation.enabled %}
@@ -43,7 +44,9 @@
 {% endif %}
 <script defer src="{% static 'booking/automation_settings.js' %}?v=3"></script>
 <h2>Recent runs</h2>
-<div class="feature-table-scroll booking-table"><table class="feature-table" aria-label="Recent runs">
+{% table_page request runs "" "recent-runs" as run_page %}
+<div id="recent-runs" class="feature-table-scroll booking-table"><table class="feature-table" aria-label="Recent runs">
 <thead><tr><th>Research job</th><th>Started</th><th>Status</th></tr></thead>
-<tbody>{% for run in runs %}<tr><td><a href="{% url 'booking:research_run' run.pk %}">{{ run.get_kind_display }}</a></td><td>{% local_timestamp run.created_at %}</td><td>{{ run.status }}{% if run.last_error_code %} · {{ run.last_error_code }}{% endif %}</td></tr>{% empty %}<tr><td colspan="3">No research runs.</td></tr>{% endfor %}</tbody></table></div>
+<tbody>{% for run in run_page %}<tr><td><a href="{% url 'booking:research_run' run.pk %}">{{ run.get_kind_display }}</a></td><td>{% local_timestamp run.created_at %}</td><td>{{ run.status }}{% if run.last_error_code %} · {{ run.last_error_code }}{% endif %}</td></tr>{% empty %}<tr><td colspan="3">No research runs.</td></tr>{% endfor %}</tbody></table></div>
+{% pagination run_page "Recent runs" %}
 {% endblock %}

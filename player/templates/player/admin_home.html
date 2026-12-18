@@ -29,8 +29,9 @@
     <a href="{% url 'admin_user_add' %}" class="btn btn-add">+ User</a>
   </div>
   <p>These user accounts apply across the site.</p>
-  <div class="admin-list">
-    {% for listed_user in users %}
+  {% table_page request users "" "users-list" as table_rows %}
+  <div id="users-list" class="admin-list">
+    {% for listed_user in table_rows %}
     <div class="admin-row">
       <div class="admin-row-info">
         <span class="admin-row-name">{{ listed_user|display_name }}</span>
@@ -51,5 +52,6 @@
     </div>
     {% endfor %}
   </div>
+  {% pagination table_rows "Users" %}
 </section>
 {% endblock %}

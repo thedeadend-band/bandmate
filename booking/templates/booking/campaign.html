@@ -25,7 +25,7 @@
       <div class="feature-table-scroll">
         <table class="feature-table" aria-label="Campaign emails">
           <thead><tr>
-            {% if available %}<th><input type="checkbox" id="select-visible" aria-label="Select all unapproved emails"></th>{% endif %}
+            {% if available %}<th><input type="checkbox" id="select-visible" aria-label="Select all unapproved emails on this page" title="Select all unapproved emails on this page"></th>{% endif %}
             <th>Location</th><th>To</th><th>Subject</th><th>Status</th>
           </tr></thead>
           <tbody>
@@ -52,7 +52,8 @@
           </tbody>
         </table>
       </div>
-      {% if available %}<div class="feature-actions"><button class="btn btn-add" name="action" value="review">Review selected emails</button></div>{% endif %}
+      {% pagination None "Campaign emails" %}
+      {% if available %}<div class="feature-actions"><button class="btn btn-add" name="action" value="review">Review selected emails</button><span id="selection-count" aria-live="polite"></span></div>{% endif %}
     </form>
   </section>
   {% if can_delete %}
@@ -71,4 +72,4 @@
   {% endif %}
 </div>
 {% endblock %}
-{% block extra_scripts %}<script defer src="{% static 'booking/campaign.js' %}"></script>{% endblock %}
+{% block extra_scripts %}<script defer src="{% static 'booking/campaign.js' %}?v=3"></script>{% endblock %}

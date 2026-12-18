@@ -24,7 +24,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200..800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{% static 'player/css/style.css' %}?v=34">
+  <link rel="stylesheet" href="{% static 'player/css/style.css' %}?v=35">
   {% block extra_head %}{% endblock %}
 </head>
 <body>
@@ -191,6 +191,7 @@
   {% if user.is_authenticated %}
   <div id="bm-toast-container" class="bm-toast-container"></div>
   <script defer src="{% static 'player/js/local_time.js' %}"></script>
+  <script defer src="{% static 'player/js/table_pagination.js' %}"></script>
   {% endif %}
 
   <script>

@@ -6,13 +6,19 @@
   const buttons = form.querySelectorAll('button[name="action"]');
   const filters = document.getElementById('campaign-filters');
   const templates = [...form.querySelectorAll('[data-template]')];
+  const pager = form.querySelector('[data-client-pagination]');
+  const visible = input => !input.disabled && !input.closest('tr').hidden;
 
   function updateSelection() {
     const matches = choices.filter(input => !input.disabled);
     const selected = matches.filter(input => input.checked);
-    all.disabled = matches.length === 0;
-    all.checked = !all.disabled && selected.length === matches.length;
-    all.indeterminate = selected.length > 0 && !all.checked;
+    const current = matches.filter(visible);
+    const available = matches.filter(input => !input.closest('tr').hasAttribute('data-filtered'));
+    all.disabled = current.length === 0;
+    all.checked = !all.disabled && current.every(input => input.checked);
+    all.indeterminate = !all.checked && current.some(input => input.checked);
+    document.getElementById('selection-count').textContent =
+      selected.length + ' selected · ' + available.length + ' available';
     if (!filters) {
       buttons.forEach(button => {
         button.hidden = !matches.length;
@@ -20,9 +26,7 @@
       });
       return;
     }
-    document.getElementById('selection-count').textContent =
-      selected.length + ' selected · ' + matches.length + ' available';
-    document.getElementById('no-matches').hidden = matches.length > 0;
+    document.getElementById('no-matches').hidden = available.length > 0;
     const types = new Set();
     const emails = new Set();
     const duplicates = new Set();
@@ -49,16 +53,22 @@
   }
 
   all.addEventListener('change', () => {
-    for (const input of choices) if (!input.disabled) input.checked = all.checked;
+    for (const input of choices) if (visible(input)) input.checked = all.checked;
     updateSelection();
   });
   form.addEventListener('change', updateSelection);
+  pager.addEventListener('tablepagechange', updateSelection);
   if (!filters) {
     updateSelection();
     return;
   }
 
   const { type, miles, contacted, date, zone } = form.elements;
+  const search = document.getElementById('audience-search');
+  document.getElementById('campaign-search').hidden = false;
+  search.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+  });
   zone.value = Intl.DateTimeFormat().resolvedOptions().timeZone;
   function localDay(iso) {
     if (!iso || iso.length === 10) return iso;
@@ -71,6 +81,7 @@
     const { name, type, contact, channels, miles, last } = row.dataset;
     return {
       row, input, name, type, contact, day: localDay(last) || null,
+      searchText: row.textContent.toLowerCase(),
       contact_info: Number(channels), distance: miles === '' ? null : Number(miles),
       get selected() { return Number(input.checked); }
     };
@@ -101,7 +112,7 @@
     });
     // Move the original controls so selected locations and filters stay intact.
     body.append(...rows.map(item => item.row));
-    audience.scrollTop = 0;
+    pager.dispatchEvent(new Event('rowschanged'));
     const arrow = descending ? '↓' : '↑';
     for (const header of headers) {
       const active = header.dataset.sort === key;
@@ -121,23 +132,27 @@
 
   function filterRows() {
     const mode = contacted.value;
+    const terms = search.value.trim().toLowerCase().split(/\s+/);
     date.disabled = !['before', 'since'].includes(mode);
     date.required = !date.disabled;
     document.getElementById('date-filter').hidden = date.disabled;
-    for (const { row, input, day } of rows) {
+    for (const { row, input, day, searchText } of rows) {
       const distance = row.dataset.miles;
       const match = (!type.value || row.dataset.kind === type.value)
         && (!miles?.value || (distance !== '' && Number(distance) <= miles.valueAsNumber))
         && (!mode || (mode === 'never' ? !day : day &&
           (!date.value || (mode === 'before' ? day < date.value : day >= date.value))));
-      input.disabled = row.hidden = !match;
+      // A name search only narrows the view. Keep checked recipients in the campaign.
+      input.disabled = !match;
+      row.hidden = !match || !terms.every(term => searchText.includes(term));
+      row.toggleAttribute('data-filtered', row.hidden);
       if (!match) input.checked = false;
     }
-    updateSelection();
+    pager.dispatchEvent(new Event('rowschanged'));
   }
   filters.addEventListener('input', filterRows);
   document.getElementById('clear-filters').addEventListener('click', () => {
-    for (const field of [type, miles, contacted, date]) if (field) field.value = '';
+    for (const field of [search, type, miles, contacted, date]) if (field) field.value = '';
     filterRows();
   });
   window.addEventListener('pageshow', filterRows);

@@ -1,5 +1,5 @@
 {% extends "player/base.html" %}
-{% load static %}
+{% load static player_tags %}
 {% block title %}Booking · Blacklist{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{% static 'booking/blacklist.css' %}">{% endblock %}
 {% block content %}
@@ -13,6 +13,7 @@
 {% for kind, label, rows in sections %}
 <section class="booking-blacklist" aria-labelledby="blacklist-{{ kind }}">
   <h2 id="blacklist-{{ kind }}">{{ label }} <span>({{ rows|length }})</span></h2>
+  {% table_page request rows kind "blacklist-"|add:kind as table_rows %}
   <div class="feature-table-scroll booking-table">
     <table class="feature-table" aria-labelledby="blacklist-{{ kind }}">
       <thead>
@@ -23,7 +24,7 @@
         </tr>
       </thead>
       <tbody>
-      {% for record, reasons in rows %}
+      {% for record, reasons in table_rows %}
         <tr>
           <td>
             {% if kind == 'locations' %}
@@ -63,6 +64,7 @@
       </tbody>
     </table>
   </div>
+  {% pagination table_rows label %}
 </section>
 {% endfor %}
 {% endblock %}

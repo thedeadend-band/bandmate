@@ -6,7 +6,6 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.exceptions import ValidationError
-from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import F, Q, Prefetch
 from django.forms.models import model_to_dict
@@ -17,9 +16,11 @@ from django.urls import reverse
 from django.core.serializers.json import DjangoJSONEncoder
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from player.group_permissions import audit
+from player.pagination import page_size, table_page
 from .permissions import require_booking
 from .models import (BookingArtistGig, BookingContact, BookingDraft, BookingLocation, BookingSettings, BookingMembershipRole,
     BookingOpportunity, BookingEvidence, BookingFollowUp, BookingGig, BookingSuppression, BookingManualOutreach)
+from .record_choices import merge_choices
 from .record_forms import FORMS, BlacklistForm, FollowUpForm, ManualOutreachForm, SuppressionForm
 from .services.outreach import cancel_queued
 from .services import record_deletion
@@ -27,9 +28,6 @@ from .services.contact_activity import attach_activity, manual_history
 from .services.directory import LINK_COLUMNS, attach_contact_channels, contact_links, contact_websites, sort_directory
 from .services.geography import distance_filter, home_distance, location_map_data, record_distance
 from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band, remember_aliases
-
-
-DIRECTORY_PAGE_SIZE = 30
 
 
 def record_model(kind):
@@ -117,23 +115,25 @@ def directory(request, kind):
             rows.sort(key=lambda row: row.last_contacted.timestamp() if row.last_contacted else
                       float('-inf' if descending else 'inf'), reverse=descending)
             sorting = {'sort': 'last_contacted', 'direction': 'desc' if descending else 'asc'}
-    page = Paginator(rows, DIRECTORY_PAGE_SIZE).get_page(request.GET.get('page'))
-    if kind == 'contacts' and sorting['sort'] not in LINK_COLUMNS:
-        contact_links(request.active_group, page.object_list)
-    if sorting.get('headers'):
-        for row in page:
-            row.directory_tags = row.tags.replace('_', ' ')
     params = {'q': query, 'miles': miles}
     if kind == 'locations':
         params['type'] = location_type
         sorting.update(location_type=location_type, location_types=BookingLocation.Type.choices)
     if kind == 'opportunities':
         params.update({key: request.GET.get(key) for key in ('year', 'stage', 'local_only')})
+    if 'per_page' in request.GET:
+        params['per_page'] = page_size(request)
     sorting['filter_query'] = urlencode({key: value for key, value in params.items() if value})
     if 'sort' in sorting:
         params.update(sort=sorting['sort'], dir=sorting['direction'])
+    page = table_page(request, rows, anchor='booking-records', params=params)
+    if kind == 'contacts' and sorting['sort'] not in LINK_COLUMNS:
+        contact_links(request.active_group, page.object_list)
+    if sorting.get('headers'):
+        for row in page:
+            row.directory_tags = row.tags.replace('_', ' ')
     return render(request, 'booking/directory.html', {'nav_active': 'booking', 'kind': kind, **sorting, 'miles': miles,
-        'page_query': urlencode({key: value for key, value in params.items() if value}),
+        'page_query': page.query,
         'distance_error': distance_error, 'home_configured': config.home_latitude is not None,
         'page_title': {'contacts': 'Contacts', 'opportunities': 'Opportunities', 'artists': 'Peers', 'artist_gigs': 'Peer gigs'}.get(kind, kind.title()),
         'map_locations': [{'name': row.name, 'type': row.location_type, 'lat': float(row.latitude), 'lng': float(row.longitude),
@@ -166,7 +166,7 @@ def edit_record(request, kind, record_id=None):
         from .services.gig_workflow import writable_calendars
         calendars = writable_calendars(request.user, request.active_group)
         confirmation_form = GigCalendarForm(request.POST if request.method == 'POST' else None, prefix='gig')
-        confirmation_form.set_calendars(calendars)
+        confirmation_form.set_calendars(calendars, request)
     status = 200
     if request.method == 'POST' and form.is_valid():
         confirming = confirmation_form is not None and form.cleaned_data['stage'] == BookingOpportunity.Stage.CONFIRMED
@@ -357,7 +357,7 @@ def record_detail(request, kind, record_id):
         'is_manager': role == BookingMembershipRole.Role.MANAGER,
         'evidence': evidence, 'imported_links': links,
         'followups': BookingFollowUp.objects.filter(group=request.active_group, opportunity=record).order_by('due_date') if kind == 'opportunities' else [],
-        'followup_form': FollowUpForm(auto_id='id_followup_%s'), 'merge_targets': record_model(kind).objects.filter(group=request.active_group, is_archived=False).exclude(pk=record.pk).order_by('name')[:200]})
+        'followup_form': FollowUpForm(auto_id='id_followup_%s'), 'merge_targets': merge_choices(record)})
 
 
 @login_required
@@ -492,7 +492,11 @@ def bulk_records(request, kind):
         require_booking(request.user, group, EDIT_ROLES)
     else:
         selected = request.POST.getlist('selected')
-        if not 1 <= len(selected) <= DIRECTORY_PAGE_SIZE or not all(re.fullmatch(r'[1-9][0-9]{0,17}', pk) for pk in selected):
+        if len(selected) == 1:
+            selected = selected[0].split(',')
+        size = page_size(request)
+        if (not selected or (size != 'all' and len(selected) > int(size))
+                or not all(re.fullmatch(r'[1-9][0-9]{0,17}', pk) for pk in selected)):
             return HttpResponseBadRequest('Select records from one page.')
         ids = list(dict.fromkeys(map(int, selected)))
 

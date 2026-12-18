@@ -354,6 +354,7 @@ class OutreachTests(TestCase):
         BookingSuppression.objects.create(group=self.a, kind='email', value='stop@example.com', reason='No mail')
         url = reverse('booking:campaign_new')
         self.assertContains(self.client.get(reverse('booking:drafts')), 'Start email campaign')
+        self.assertContains(self.client.get(url), 'id="audience-search"')
         def names(**filters):
             return [r.name for r in self.client.get(url, filters).context['locations']]
         self.assertEqual(names(), ['City Days', 'Summer Stage'])

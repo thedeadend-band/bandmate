@@ -1,5 +1,9 @@
 import uuid
 from django import forms
+from django.urls import reverse
+from django.utils.html import format_html
+from calendar_integrations.models import GroupCalendarRole
+from player.group_permissions import role_for
 from player.models import Setlist
 from .models import BookingGig
 from .record_forms import OpportunityForm
@@ -35,12 +39,22 @@ class GigCalendarForm(forms.Form):
     calendar = forms.ChoiceField(required=False, label='Add to calendar')
     create_setlist = forms.BooleanField(required=False, label='Create a setlist after saving')
 
-    def set_calendars(self, calendars):
+    def set_calendars(self, calendars, request):
         self.fields['calendar'].choices = [('', 'No calendar')] + [
             (key, calendar.name) for key, calendar in calendars.items()
         ]
         if not calendars:
-            self.fields['calendar'].help_text = 'Calendar editing access is needed to add a gig to a calendar.'
+            role = role_for(GroupCalendarRole, request.user, request.active_group)
+            if role == GroupCalendarRole.Role.MANAGER:
+                hint = format_html(
+                    'No calendar is ready for gigs. Open <a href="{}" target="_blank" rel="noopener">Manage Calendars</a> '
+                    'to enable editing, then reload this form. You can also save the gig now and add it to a calendar later.',
+                    reverse('calendar_integrations:sources'))
+            elif role == GroupCalendarRole.Role.EDITOR:
+                hint = 'Ask a calendar manager to enable editing on a calendar for this band.'
+            else:
+                hint = 'Ask a calendar manager for the Calendar editor role to add gigs to calendars.'
+            self.fields['calendar'].help_text = hint
 
 
 class GigForm(OpportunityForm, GigCalendarForm):

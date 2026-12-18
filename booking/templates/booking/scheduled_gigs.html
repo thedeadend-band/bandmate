@@ -1,13 +1,18 @@
 {% extends "player/base.html" %}
+{% load player_tags %}
 {% block title %}Gigs – BandMate{% endblock %}
 {% block content %}
 <div class="section-header">
   <h1 class="page-title">Gigs</h1>
   <a href="{% url 'gig_create' %}" class="btn btn-add">Add gig</a>
 </div>
+{% table_page request upcoming "upcoming" "upcoming-gigs" as upcoming_page %}
+{% table_page request past "past" "past-gigs" as past_page %}
 {% if home_configured %}<form method="get" class="feature-actions booking-filters">
+  <input type="hidden" name="upcoming_per_page" value="{{ upcoming_page.size }}">
+  <input type="hidden" name="past_per_page" value="{{ past_page.size }}">
   {% include "booking/distance_filter.html" %}<button class="btn btn-secondary">Filter</button>
 </form>{% endif %}
-{% include "booking/scheduled_gig_table.html" with heading="Upcoming Gigs" rows=upcoming empty_message="No upcoming gigs." %}
-{% include "booking/scheduled_gig_table.html" with heading="Past Gigs" rows=past empty_message="No past gigs." %}
+{% include "booking/scheduled_gig_table.html" with heading="Upcoming Gigs" rows=upcoming_page anchor="upcoming-gigs" empty_message="No upcoming gigs." %}
+{% include "booking/scheduled_gig_table.html" with heading="Past Gigs" rows=past_page anchor="past-gigs" empty_message="No past gigs." %}
 {% endblock %}
