@@ -1,0 +1,25 @@
+{% if opportunities or gigs or imported_links %}
+  <div class="location-related">
+    {% if opportunities %}
+    <section><h2>Opportunities</h2>
+      {% for item in opportunities %}
+      <a href="{% url 'booking:record_detail' 'opportunities' item.pk %}">{{ item.name }}</a>
+      <p>{{ item.event_date|date:"M j, Y"|default:"Date pending" }} · {{ item.get_stage_display }}{% if item.verified_deadline %} · Apply by {{ item.verified_deadline }}{% endif %}</p>
+      {% endfor %}
+    </section>
+    {% endif %}
+    {% if gigs %}
+    <section><h2>Gigs</h2>
+      {% for item in gigs %}
+      <a href="{{ item.get_absolute_url }}">{{ item.name }}</a>
+      <p>{{ item.event_date|date:"M j, Y"|default:"Date pending" }}{% if item.cancelled_at %} · CANCELLED{% endif %}</p>
+      {% endfor %}
+    </section>
+    {% endif %}
+    {% if imported_links %}
+    <section><h2>Linked peers</h2>
+      <div class="location-links">{% for peer in imported_links %}<a href="{% url 'booking:record_detail' 'artists' peer.pk %}">{{ peer.name }}</a>{% endfor %}</div>
+    </section>
+    {% endif %}
+  </div>
+{% endif %}

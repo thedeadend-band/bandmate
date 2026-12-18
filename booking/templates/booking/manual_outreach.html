@@ -1,6 +1,7 @@
 {% load static %}
 <div class="manual-outreach" id="manual-outreach">
   {% if can_edit and not no_contact %}
+    {% if kind == 'opportunities' %}<a class="btn btn-secondary" href="{% url 'booking:compose' record.pk %}">Create outreach draft</a>{% endif %}
     <details {% if manual_form.errors %}open{% endif %}>
       <summary class="btn btn-secondary">Log outreach</summary>
       <form method="post" action="#manual-outreach" class="wiz-form manual-entry">

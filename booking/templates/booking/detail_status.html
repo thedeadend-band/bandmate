@@ -1,0 +1,8 @@
+{% if record.is_archived %}<p role="status">This source record was merged and is archived.</p>{% endif %}
+{% if no_contact %}
+  <div class="booking-panel" role="status">
+    <strong>{% if blocked %}{{ record_label|capfirst }} blacklisted · {% endif %}Outreach blocked</strong>
+    {% if restriction %}<p class="feature-prewrap">{{ restriction.reason }}</p>{% endif %}
+    <a href="{% url 'booking:suppressions' %}{% if restriction %}#restriction-{{ restriction.pk }}{% endif %}">Manage blacklist &amp; opt-outs</a>
+  </div>
+{% endif %}

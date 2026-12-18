@@ -3773,22 +3773,53 @@ textarea {
 .booking-filters label { display: grid; gap: 6px; }
 .booking-filters { align-items: end; }
 .booking-map-panel { margin-bottom: 18px; }
+.booking-map-panel [data-map-type] { --pin-color: #34debd; }
+.booking-map-panel [data-map-type="venue"] { --pin-color: #62b6ff; }
+.booking-map-panel [data-map-type="event"] { --pin-color: #ff7990; }
+.booking-map-panel [data-map-type="festival"] { --pin-color: #ffcb45; }
+.booking-map-panel [data-map-type="concert_series"] { --pin-color: #c49aff; }
+.booking-map-panel .booking-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+  font-size: .85rem;
+}
+.booking-map-panel .booking-map-legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.booking-map-legend svg {
+  box-sizing: border-box;
+  color: #101925;
+  background: var(--pin-color);
+  border-radius: 50%;
+  padding: 3px;
+}
 .booking-location-map {
   height: clamp(270px, 45vh, 460px);
   border-radius: var(--radius);
   z-index: 0;
 }
-.booking-map-pin {
-  display: block;
-  width: 24px;
-  height: 24px;
+.booking-location-map .booking-map-pin {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
   border-radius: 50% 50% 50% 0;
   border: 2px solid #fff;
-  background: #2369b7;
+  color: #101925;
+  background: var(--pin-color);
   transform: rotate(-45deg);
-  box-shadow: 0 1px 4px #0008;
+  box-shadow: 0 0 0 1px #0008, -2px 2px 5px #0009;
 }
-.booking-map-pin:focus-visible { outline: 3px solid #182736; }
+.booking-map-pin svg { width: 16px; height: 16px; transform: rotate(45deg); }
+.booking-map-pin:focus-visible, .booking-map-pin:hover { outline: 3px solid #182736; }
 .booking-location-map { background: #dbe9ee; }
 .booking-ai-fields { border: 0; min-width: 0; }
 .booking-ai-fields:disabled { opacity: 0.55; }

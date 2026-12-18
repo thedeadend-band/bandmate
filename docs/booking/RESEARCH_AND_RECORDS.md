@@ -122,6 +122,13 @@ and suppression checks. No candidate automatically sends mail or publishes a gig
 
 ## Suppression, retention and export
 
+**Booking → Blacklist** lists this band's hidden locations, contacts and
+opportunities. An opportunity appears once, with every matching reason and
+the names of any linked locations or contacts responsible for hiding it.
+Choose **View restriction** to open the matching rule. **Manage restrictions
+& opt-outs** also shows rules without a matching record and opt-outs that
+remain in effect after visibility has been restored.
+
 Managers blacklist stable record identities, email addresses, exact URLs, domains
 or name/city pairs. Aliases survive renames/merges and stop rediscovery. Linked
 blacklisted entities hide opportunities and Calendar overlays. Restoring visibility

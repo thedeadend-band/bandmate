@@ -8,7 +8,9 @@ def booking_context(request):
     name = match.url_name if match and match.namespace == 'booking' else ''
     kind = match.kwargs.get('kind') if match else None
     section = 'overview'
-    if kind == 'locations' or name in ('locations', 'location_detail'):
+    if name == 'blacklist':
+        section = 'blacklist'
+    elif kind == 'locations' or name in ('locations', 'location_detail'):
         section = 'locations'
     elif kind == 'contacts' or name.startswith('contact'):
         section = 'contacts'

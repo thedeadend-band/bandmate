@@ -1,0 +1,22 @@
+<aside class="location-map" aria-label="Location map">
+  <div data-street-map {% if not street_map %}hidden{% endif %}>
+    <iframe title="Map of {{ place.name }}" {% if street_map %}src="{{ street_map.embed }}"{% endif %} loading="lazy" referrerpolicy="strict-origin" allowfullscreen></iframe>
+    <div class="location-map-footer">
+      <span data-coordinates>{{ street_map.coordinates }}</span>
+      <a {% if street_map %}href="{{ street_map.directions }}"{% endif %} data-directions target="_blank" rel="noopener noreferrer">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8z"/></svg>Get directions
+      </a>
+    </div>
+  </div>
+  {% if not street_map %}
+    <div class="location-unmapped" data-unmapped>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m2 5 7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17m6-14v17"/></svg>
+      <h2>Location not mapped yet</h2>
+      <p>Save coordinates to see this location on the map.</p>
+      {% if can_edit %}
+        {% url 'booking:location_coordinates' place.pk as lookup_url %}
+        {% include 'booking/coordinate_lookup.html' with lookup_url=lookup_url %}
+      {% endif %}
+    </div>
+  {% endif %}
+</aside>

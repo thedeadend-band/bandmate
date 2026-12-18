@@ -24,7 +24,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200..800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{% static 'player/css/style.css' %}?v=33">
+  <link rel="stylesheet" href="{% static 'player/css/style.css' %}?v=34">
   {% block extra_head %}{% endblock %}
 </head>
 <body>
@@ -86,6 +86,7 @@
         </button>
       </div>
       <div class="sidebar-subnav" id="booking-subnav" role="group" aria-label="Booking" hidden>
+        <a href="{% url 'booking:blacklist' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'blacklist' %} active{% endif %}">Blacklist</a>
         <a href="{% url 'booking:contacts' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'contacts' %} active{% endif %}">Contacts</a>
         <a href="{% url 'booking:jobs' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'jobs' %} active{% endif %}">Jobs</a>
         <a href="{% url 'booking:leads' %}" class="sidebar-nav-item{% if in_booking and booking_section == 'leads' %} active{% endif %}">Leads</a>

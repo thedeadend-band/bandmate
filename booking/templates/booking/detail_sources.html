@@ -1,0 +1,37 @@
+{% load player_tags %}
+<details class="location-drawer">
+  <summary>{% if kind == 'locations' %}Sources and address history{% else %}Sources and evidence{% endif %}</summary>
+  {% if kind == 'locations' %}
+  {% if record.address_original %}<p>Original address · {{ record.address_original }}</p>{% endif %}
+  {% if record.geocoded_address %}<p>Geocoded address · {{ record.geocoded_address }}</p>{% endif %}
+  {% if record.location_evidence %}<p class="feature-prewrap">{{ record.location_evidence }}</p>{% endif %}
+  {% elif kind == 'contacts' %}
+    <div class="location-links">
+      {% if record.email_source_url %}<a href="{{ record.email_source_url }}" target="_blank" rel="noopener noreferrer">Email source ↗</a>{% endif %}
+      {% if record.phone_source_url %}<a href="{{ record.phone_source_url }}" target="_blank" rel="noopener noreferrer">Phone source ↗</a>{% endif %}
+    </div>
+  {% elif kind == 'opportunities' %}
+    {% if record.last_verified_at %}<p>Application dates verified · {% local_timestamp record.last_verified_at %}</p>{% endif %}
+    {% if record.deadline_source %}<a href="{{ record.deadline_source }}" rel="noopener noreferrer" target="_blank">Application dates source ↗</a>{% endif %}
+    {% if record.deadline_excerpt %}<p class="feature-prewrap">{{ record.deadline_excerpt }}</p>{% endif %}
+  {% endif %}
+  {% for item in evidence %}
+    <div class="location-source">
+      <strong>{{ item.source_label }} · {{ item.field_label }}</strong> · {% local_timestamp item.created_at %}
+      {% if item.source_ref|slice:":8" == "https://" or item.source_ref|slice:":7" == "http://" %}<a href="{{ item.source_ref }}" target="_blank" rel="noopener noreferrer">Open source ↗</a>{% endif %}
+      {% if item.import_fields %}{% include 'booking/import_details.html' with fields=item.import_fields %}
+      {% elif item.excerpt %}
+        {% if kind != 'locations' or item.excerpt != record.location_evidence %}<p class="feature-prewrap">{{ item.excerpt }}</p>{% endif %}
+      {% elif kind != 'locations' %}<p>Excerpt removed under retention policy.</p>{% endif %}
+    </div>
+  {% empty %}
+    {% if kind == 'locations' and not record.location_evidence %}<p>No source evidence recorded.</p>
+    {% elif kind != 'locations' %}<p>No additional evidence recorded.</p>{% endif %}
+  {% endfor %}
+</details>
+{% if is_manager and not record.is_archived %}
+<details class="location-drawer">
+  <summary>Record controls</summary>
+  {% include 'booking/record_controls.html' %}
+</details>
+{% endif %}

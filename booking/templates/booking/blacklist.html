@@ -1,0 +1,68 @@
+{% extends "player/base.html" %}
+{% load static %}
+{% block title %}Booking · Blacklist{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'booking/blacklist.css' %}">{% endblock %}
+{% block content %}
+<div class="section-header blacklist-header">
+  <h1 class="page-title">Booking · Blacklist</h1>
+  <div class="section-header-actions">
+    <a class="btn btn-secondary" href="{% url 'booking:suppressions' %}">Manage restrictions &amp; opt-outs</a>
+  </div>
+</div>
+<p class="booking-intro">These records are hidden from your band’s booking lists. A blacklisted location or contact also hides its opportunities.</p>
+{% for kind, label, rows in sections %}
+<section class="booking-blacklist" aria-labelledby="blacklist-{{ kind }}">
+  <h2 id="blacklist-{{ kind }}">{{ label }} <span>({{ rows|length }})</span></h2>
+  <div class="feature-table-scroll booking-table">
+    <table class="feature-table" aria-labelledby="blacklist-{{ kind }}">
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">{% if kind == 'locations' %}City / State{% elif kind == 'contacts' %}Email{% else %}Event date{% endif %}</th>
+          <th scope="col">Reason</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for record, reasons in rows %}
+        <tr>
+          <td>
+            {% if kind == 'locations' %}
+              <a href="{% url 'booking:location_detail' record.pk %}">{{ record.name }}</a>
+              <small>{{ record.get_location_type_display }}</small>
+            {% elif kind == 'contacts' %}
+              <a href="{% url 'booking:contact_detail' record.pk %}">{{ record.name }}</a>
+            {% else %}
+              <a href="{% url 'booking:record_detail' kind record.pk %}">{{ record.name }}</a>
+              {% if record.venue %}<small>{{ record.venue.name }}</small>{% endif %}
+            {% endif %}
+          </td>
+          <td>
+            {% if kind == 'locations' %}
+              {{ record.city }}{% if record.city and record.state %}, {% endif %}{{ record.state }}{% if not record.city and not record.state %}—{% endif %}
+            {% elif kind == 'contacts' %}
+              {{ record.email|default:"—" }}
+            {% else %}
+              {{ record.event_date|date:"M j, Y"|default:record.event_year }}
+            {% endif %}
+          </td>
+          <td>
+            {% for rule, sources in reasons %}
+              <div class="blacklist-reason">
+                {{ rule.reason }}
+                <small>
+                  {% if sources %}Via {{ sources|join:", " }} · {% endif %}
+                  <a href="{% url 'booking:suppressions' %}#restriction-{{ rule.pk }}">View restriction</a>
+                </small>
+              </div>
+            {% endfor %}
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="3">No blacklisted {% if kind == 'locations' %}venues or locations{% else %}{{ label|lower }}{% endif %}.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endfor %}
+{% endblock %}

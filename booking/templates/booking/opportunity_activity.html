@@ -1,0 +1,43 @@
+{% load player_tags %}
+<div class="location-related">
+  <section>
+    <h2><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>Outreach timeline</h2>
+    {% for draft in drafts %}
+      <div class="detail-row">
+        <a href="{% url 'booking:draft' draft.pk %}">{{ draft.subject }}</a>
+        <p>{{ draft.status|capfirst }} · {% local_timestamp draft.created_at %}</p>
+      </div>
+    {% empty %}<p>No outreach drafts.</p>{% endfor %}
+  </section>
+  <section>
+    <h2><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Follow-up reminders</h2>
+    {% for reminder in followups %}
+      <div class="detail-row">
+        <strong>{{ reminder.due_date }}</strong>{% if reminder.completed %} · Complete{% endif %}
+        <p>{{ reminder.note }}</p>
+        {% if not reminder.completed and can_edit %}
+          <form method="post" action="{% url 'booking:complete_followup' reminder.pk %}">
+            {% csrf_token %}<button class="btn btn-secondary">Mark complete</button>
+          </form>
+        {% endif %}
+      </div>
+    {% empty %}<p>No reminders.</p>{% endfor %}
+    {% if can_edit %}
+      <details class="detail-reminder">
+        <summary class="btn btn-secondary">Add reminder</summary>
+        <p>Reminders appear here and in Calendar. They never send email.</p>
+        <form method="post" action="{% url 'booking:followup' record.pk %}" class="wiz-form">
+          {% csrf_token %}
+          {% include "player/feature_form_fields.html" with form=followup_form %}
+          <button class="btn btn-add">Save reminder</button>
+        </form>
+      </details>
+    {% endif %}
+  </section>
+</div>
+{% if can_edit %}
+  <div class="detail-edition">
+    <a href="{% url 'booking:record_new' 'opportunities' %}?from={{ record.pk }}">Start next year's edition →</a>
+    <span>Review the dates for the new cycle.</span>
+  </div>
+{% endif %}

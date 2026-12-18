@@ -31,6 +31,22 @@ def imported_channels(group, rows):
     return fields
 
 
+def contact_websites(group, contact):
+    imported = imported_channels(group, [contact])[contact.identity]
+    destinations = [
+        ('Booking form', contact.booking_form), ('Contact form', contact.contact_form),
+        ('Contact page', imported.get('contact_url')), ('Facebook', contact.facebook),
+        ('Instagram', contact.instagram), ('Social media', imported.get('social_media_url')),
+        ('Website', contact.website), ('Official website', imported.get('official_url') or imported.get('official_website')),
+    ]
+    links = {}
+    for label, value in destinations:
+        link = web_link(value)
+        if link:
+            links.setdefault(link['url'], label)
+    return links
+
+
 def digital_channels(contact, imported):
     """One destination per icon, with the preferred available channel first."""
     preference = contact.contact_preference

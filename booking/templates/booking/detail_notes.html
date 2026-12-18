@@ -1,0 +1,6 @@
+{% if record.notes %}
+<section>
+  <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 3h16v12l-6 6H4zM14 21v-6h6M8 8h8M8 12h4"/></svg>Notes</h2>
+  <div class="feature-prewrap">{{ record.notes|urlize }}</div>
+</section>
+{% endif %}

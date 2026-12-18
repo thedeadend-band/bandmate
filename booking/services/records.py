@@ -59,10 +59,10 @@ def remember_aliases(record):
 class SuppressionIndex:
     def __init__(self, group):
         self.group = group
-        self.active, self.contact = set(), set()
+        self.active, self.contact = {}, set()
         for row in BookingSuppression.objects.filter(group=group):
             if row.active:
-                self.active.add((row.kind, row.value))
+                self.active[row.kind, row.value] = row
             if row.active or row.do_not_contact:
                 self.contact.add((row.kind, row.value))
         self.aliases = {}
@@ -83,7 +83,11 @@ class SuppressionIndex:
         return keys
 
     def blocked(self, record, *, sending=False):
-        return bool(self.record_keys(record) & (self.contact if sending else self.active))
+        return bool(self.record_keys(record) & (self.contact if sending else self.active.keys()))
+
+    def active_matches(self, record):
+        keys = self.record_keys(record) & self.active.keys()
+        return sorted((self.active[key] for key in keys), key=lambda rule: rule.pk, reverse=True)
 
     def blocks_source(self, *, url='', emails=(), name='', city=''):
         keys = {('name_city', normalized(name) + '|' + normalized(city))}

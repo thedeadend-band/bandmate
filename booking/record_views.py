@@ -22,8 +22,8 @@ from .record_forms import FORMS, FollowUpForm, LocationBlacklistForm, ManualOutr
 from .services.outreach import cancel_queued
 from .services import record_deletion
 from .services.contact_activity import attach_activity, manual_history
-from .services.directory import LINK_COLUMNS, attach_contact_channels, contact_links, sort_directory
-from .services.geography import distance_filter, location_map_data, record_distance
+from .services.directory import LINK_COLUMNS, attach_contact_channels, contact_links, contact_websites, sort_directory
+from .services.geography import distance_filter, home_distance, location_map_data, record_distance
 from .services.records import RECORDS, EDIT_ROLES, SuppressionIndex, save_record, merge_records, lock_band, remember_aliases
 
 
@@ -131,7 +131,7 @@ def directory(request, kind):
         'page_query': urlencode({key: value for key, value in params.items() if value}),
         'distance_error': distance_error, 'home_configured': config.home_latitude is not None,
         'page_title': {'contacts': 'Contacts', 'opportunities': 'Opportunities', 'artists': 'Peers', 'artist_gigs': 'Peer gigs'}.get(kind, kind.title()),
-        'map_locations': [{'name': row.name, 'lat': float(row.latitude), 'lng': float(row.longitude),
+        'map_locations': [{'name': row.name, 'type': row.location_type, 'lat': float(row.latitude), 'lng': float(row.longitude),
             'url': reverse('booking:location_detail', args=[row.pk])} for row in rows
             if row.latitude is not None and row.longitude is not None] if kind == 'locations' else [],
         'page': page, 'query': query,
@@ -199,13 +199,24 @@ def edit_record(request, kind, record_id=None):
         'title': ('Edit ' if record_id else 'Add ') + labels.get(kind, kind.rstrip('s'))}, status=status)
 
 
-def location_details(record, index, evidence):
+def location_address(record):
     address = (record.address or record.geocoded_address or record.address_original).strip()
     for part in (record.city, record.state):
         if part and not re.search(r'(?<!\w)' + re.escape(part) + r'(?!\w)', address, re.I):
             address = f'{address}, {part}' if address else part
-    group = record.group
-    contact = record.contacts.filter(group=group, is_archived=False).first()
+    return address
+
+
+def related_bookings(index, **relation):
+    def visible(model):
+        rows = model.objects.filter(group=index.group, is_archived=False, **relation).select_related('venue', 'contact')
+        return [row for row in rows.order_by('-event_date') if not index.blocked(row)]
+
+    return {'opportunities': visible(BookingOpportunity), 'gigs': visible(BookingGig)}
+
+
+def location_details(record, index):
+    contact = record.contacts.filter(group=index.group, is_archived=False).first()
     host = record.host_site if record.host_site.strip().casefold() != record.name.strip().casefold() else ''
     facts = [
         ('Host venue', host), ('Capacity', record.capacity), ('Genres', record.reported_genres),
@@ -213,18 +224,11 @@ def location_details(record, index, evidence):
         ('Address status', record.address_status.replace('_', ' ').capitalize()),
         ('Last checked', record.checked_on),
     ]
-    opportunities = BookingOpportunity.objects.filter(group=group, venue=record, is_archived=False).select_related('venue', 'contact')
-    gigs = BookingGig.objects.filter(group=group, venue=record, is_archived=False).select_related('venue', 'contact')
-    source_names = {'lead_import': 'Lead import', 'ai_search': 'AI research', 'geocode': 'OpenCage', 'gmail': 'Gmail'}
-    for item in evidence:
-        item.source_label = source_names.get(item.source_type, item.source_type.replace('_', ' ').capitalize())
-        item.field_label = item.field_name.replace('_', ' ').capitalize()
     return {
-        'address': address, 'street_map': location_map_data(record),
+        'address': location_address(record), 'street_map': location_map_data(record),
         'facts': [(label, value) for label, value in facts if value not in (None, '')],
         'contact': contact, 'contact_suppressed': contact and index.blocked(contact, sending=True),
-        'opportunities': [row for row in opportunities.order_by('-event_date') if not index.blocked(row)],
-        'gigs': [row for row in gigs.order_by('-event_date') if not index.blocked(row)],
+        **related_bookings(index, venue=record),
     }
 
 
@@ -308,28 +312,51 @@ def record_detail(request, kind, record_id):
         links = [row for row in relation.filter(group=request.active_group, is_archived=False).order_by('name')
             if not index.blocked(row)]
     config = BookingSettings.objects.get(group=request.active_group)
-    template = 'booking/location_detail.html' if kind == 'locations' else 'booking/record_detail.html'
-    details = location_details(record, index, evidence) if kind == 'locations' else {}
+    template = 'booking/record_detail.html'
+    details = {}
     if kind == 'locations':
+        template = 'booking/location_detail.html'
+        details = location_details(record, index)
         record.booking_contact = details['contact']
         details['blacklist_form'] = blacklist_form
+    elif kind in ('contacts', 'opportunities'):
+        template = 'booking/booking_detail.html'
+        contact = record if kind == 'contacts' else record.contact
+        if any(item and item.group_id != request.active_group.pk for item in (contact, getattr(record, 'venue', None))):
+            raise Http404
+        details['contact'] = contact
+        details['websites'] = contact_websites(request.active_group, contact) if contact else {}
+        if kind == 'contacts':
+            locations = record.locations.filter(group=request.active_group, is_archived=False).order_by('name')
+            for location in locations:
+                location.home_distance = home_distance(config, location)
+                location.blacklisted = index.blocked(location)
+            details['home_distance'] = min((place.home_distance for place in locations
+                if place.home_distance is not None), default=None)
+            details.update(locations=locations, **related_bookings(index, contact=record))
+        elif record.venue_id:
+            details.update(address=location_address(record.venue), street_map=location_map_data(record.venue))
+    if kind in ('locations', 'contacts', 'opportunities'):
+        source_names = {'lead_import': 'Lead import', 'ai_search': 'AI research', 'geocode': 'OpenCage', 'gmail': 'Gmail'}
+        for item in evidence:
+            item.source_label = source_names.get(item.source_type, item.source_type.replace('_', ' ').capitalize())
+            item.field_label = item.field_name.replace('_', ' ').capitalize()
+        attach_activity(request.active_group, [record], kind, include_history=manual_form is not None)
         if index.blocked(record, sending=True):
             details['restriction'] = BookingSuppression.objects.filter(group=request.active_group,
                 kind='identity', value=str(record.identity)).filter(Q(active=True) | Q(do_not_contact=True)).first()
-    if kind in ('locations', 'contacts', 'opportunities'):
-        attach_activity(request.active_group, [record], kind, include_history=manual_form is not None)
+    if kind != 'contacts':
+        details['home_distance'] = record_distance(config, record)
     return render(request, template, {'nav_active': 'booking', 'kind': kind, 'record': record,
-        'related': related, 'manual_form': manual_form, 'delete_label': record_deletion.LABELS.get(kind),
-        'locations': record.locations.filter(group=request.active_group, is_archived=False)
-            if kind == 'contacts' else [],
+        'related': related, 'manual_form': manual_form, 'record_label': record_deletion.LABELS.get(kind),
         **details,
         'blocked': index.blocked(record), 'no_contact': index.blocked(record, sending=True),
         'drafts': BookingDraft.objects.filter(group=request.active_group, opportunity=record).order_by('-created_at') if kind == 'opportunities' else [],
         'can_edit': role in EDIT_ROLES and not record.is_archived,
         'is_manager': role == BookingMembershipRole.Role.MANAGER,
-        'evidence': evidence, 'imported_links': links, 'home_distance': record_distance(config, record),
+        'evidence': evidence, 'imported_links': links,
         'followups': BookingFollowUp.objects.filter(group=request.active_group, opportunity=record).order_by('due_date') if kind == 'opportunities' else [],
-        'followup_form': FollowUpForm(), 'merge_targets': record_model(kind).objects.filter(group=request.active_group, is_archived=False).exclude(pk=record.pk).order_by('name')[:200]})
+        'followup_form': FollowUpForm(auto_id='id_followup_%s'), 'merge_targets': record_model(kind).objects.filter(group=request.active_group, is_archived=False).exclude(pk=record.pk).order_by('name')[:200]})
 
 
 @login_required
@@ -420,6 +447,35 @@ def save_suppression(group, user, kind, value, reason, do_not_contact):
     row.resolved_at = None
     row.save()
     audit(group, user, 'booking.suppression.created', row.pk)
+
+
+@login_required
+@require_GET
+def blacklist(request):
+    group = request.active_group
+    require_booking(request.user, group)
+    index = SuppressionIndex(group)
+    sections = []
+    for kind, label in [('locations', 'Venues & locations'), ('contacts', 'Contacts'),
+                        ('opportunities', 'Opportunities')]:
+        records = record_model(kind).objects.filter(group=group, is_archived=False).order_by('name', 'pk')
+        if kind == 'opportunities':
+            records = records.select_related('venue', 'contact')
+        rows = []
+        for record in records.iterator() if index.active else ():
+            matches = index.active_matches(record)
+            if not matches:
+                continue
+            sources = {}
+            if kind == 'opportunities':
+                for linked in (record.venue, record.contact):
+                    if linked:
+                        for rule in index.active_matches(linked):
+                            sources.setdefault(rule.pk, []).append(linked.name)
+            reasons = [(rule, sources.get(rule.pk, [])) for rule in matches]
+            rows.append((record, reasons))
+        sections.append((kind, label, rows))
+    return render(request, 'booking/blacklist.html', {'nav_active': 'booking', 'sections': sections})
 
 
 @login_required

@@ -6,7 +6,7 @@
 {% if map_locations %}
 <link rel="stylesheet" href="{% static 'booking/vendor/leaflet/leaflet.css' %}">
 <script defer src="{% static 'booking/vendor/leaflet/leaflet.js' %}"></script>
-<script defer src="{% static 'booking/location_map.js' %}"></script>
+<script defer src="{% static 'booking/location_map.js' %}?v=2"></script>
 {% endif %}
 {% endblock %}
 {% block title %}Booking · {{ page_title }}{% endblock %}

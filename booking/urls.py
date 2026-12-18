@@ -69,6 +69,7 @@ urlpatterns = [
     path('opportunities/<int:record_id>/reminders/', record_views.followup, name='followup'),
     path('reminders/<int:reminder_id>/complete/', record_views.complete_followup, name='complete_followup'),
     path('blacklist/', record_views.suppressions, name='suppressions'),
+    path('blacklist/records/', record_views.blacklist, name='blacklist'),
     path('blacklist/<int:suppression_id>/restore/', record_views.restore_suppression, name='restore_suppression'),
     path('blacklist/<int:suppression_id>/resolve/', record_views.resolve_opt_out, name='resolve_opt_out'),
     path('research/', research_views.research, name='research'),

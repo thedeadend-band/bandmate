@@ -1,6 +1,8 @@
 {% extends "player/base.html" %}
 {% block title %}Booking · Blacklist &amp; opt-outs{% endblock %}
-{% block content %}<div class="wiz-content feature-content"><h1 class="page-title">Booking · Blacklist &amp; opt-outs</h1>
+{% block content %}<div class="wiz-content feature-content">
+<a class="back-link" href="{% url 'booking:blacklist' %}">View blacklisted records</a>
+<h1 class="page-title">Booking · Blacklist &amp; opt-outs</h1>
 <p>Matches apply only to this band. Restoring an entry makes it visible again; a do-not-contact restriction remains in force.</p>
 <form method="post" class="wiz-form">{% csrf_token %}{% include "player/feature_form_fields.html" %}<button class="btn btn-add">Add suppression</button></form>
 <h2>Saved restrictions</h2><ul>{% for entry in entries %}<li id="restriction-{{ entry.pk }}">{% if entry.location.deleted_at %}Deleted location · {{ entry.location.name }}{% elif entry.location %}Location · <a href="{% url 'booking:location_detail' entry.location.pk %}">{{ entry.location.name }}</a>{% else %}{{ entry.get_kind_display }} · {{ entry.value }}{% endif %} · {{ entry.reason }}<br>{% if entry.active %}Blacklisted{% else %}Visibility restored{% endif %}{% if entry.do_not_contact %} · Do not contact{% endif %}

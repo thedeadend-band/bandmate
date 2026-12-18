@@ -179,3 +179,31 @@
   .location-map iframe { height: clamp(220px, 52vw, 300px); }
   .location-map-footer { padding: 11px 12px; font-size: .79rem; gap: 8px; }
 }
+
+.booking-detail .location-address .booking-activity { display: inline; }
+.booking-detail .btn-secondary { color: var(--muted); }
+.booking-detail .btn-secondary:hover { color: var(--text-primary); }
+.booking-detail .btn-add { color: var(--bg-primary); }
+.booking-detail .detail-locations .detail-row:first-of-type { padding-top: 3px; }
+.booking-detail .location-address .booking-unread svg { margin: 0; }
+.booking-detail .detail-row { padding: 10px 0; }
+.booking-detail .detail-row + .detail-row { border-top: 1px solid var(--border); }
+.booking-detail .detail-row p, .detail-venue > p, .detail-edition span {
+  color: var(--muted);
+  font-size: .88rem;
+  margin: 2px 0 0;
+}
+.detail-venue .location-map, .detail-locations .btn, .detail-activity { margin-top: 14px; }
+.detail-reminder summary { cursor: pointer; }
+.detail-reminder[open] summary, .detail-row form { margin-block: 8px; }
+.detail-edition { display: flex; gap: 4px 14px; flex-wrap: wrap; margin-bottom: var(--space); }
+.booking-detail .manual-outreach { display: flex; flex-wrap: wrap; align-items: start; gap: 10px; margin-bottom: 0; }
+.booking-detail .manual-outreach > details[open], .booking-detail .manual-history { flex-basis: 100%; min-width: 0; }
+.booking-detail .manual-history { margin-top: 0; }
+@media (min-width: 768px) and (max-width: 1000px) {
+  .booking-detail .location-actions { grid-column: 1 / -1; }
+}
+@media (max-width: 767px) {
+  .booking-detail .location-address { flex-direction: row; column-gap: 14px; }
+  .booking-detail .detail-venue { border-top: 1px solid var(--border); padding-top: 20px; }
+}

@@ -30,7 +30,10 @@ Changes to Python code require restarting this launcher. No system service is in
    has an application link, opening date, deadline, and evidence.
 2. **Contacts and Locations:** open Mara Ellison to see two location links,
    and open Copperline Listening Room from the Locations map pin. Hover or focus a
-   pin to see its name. The basemap ships with BandMate and works without a tile service.
+   pin to see its name and type. Check the colors and icons against the legend.
+   The map uses [USGS imagery](https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer)
+   without an API key. Block requests to `basemap.nationalmap.gov` and reload
+   to verify that the bundled outline map and linked pins still work.
 3. **EPK / Email templates:** edit the band's single press kit URL or a template.
    The South Sound examples are fictional and use reserved addresses,
    phone numbers, and `example.invalid` links.

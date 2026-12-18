@@ -1,0 +1,18 @@
+.booking-blacklist { margin-top: 1.5rem; }
+.booking-blacklist h2 { margin: 0 0 .65rem; font-size: 1.1rem; }
+.booking-blacklist h2 span, .booking-blacklist small { color: var(--text-secondary); }
+.booking-blacklist small { display: block; margin-top: .25rem; font-size: .82rem; }
+.booking-blacklist table { table-layout: fixed; }
+.booking-blacklist th:last-child { width: 44%; }
+.booking-blacklist td { vertical-align: top; overflow-wrap: anywhere; }
+.blacklist-reason + .blacklist-reason { margin-top: .75rem; }
+
+@media (max-width: 620px) {
+  .section-header.blacklist-header { flex-direction: column; align-items: flex-start; gap: .75rem; }
+  .booking-blacklist thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .booking-blacklist tr { display: block; padding: .75rem; }
+  .booking-blacklist tr + tr { border-top: 1px solid var(--border); }
+  .booking-blacklist td { display: block; padding: 0; border: 0; }
+  .booking-blacklist td + td { margin-top: .35rem; }
+  .booking-blacklist td:nth-child(2) { color: var(--text-secondary); }
+}

@@ -6,8 +6,10 @@ from django.urls import reverse
 
 from player.models import Group, GroupMembership
 from .models import (BookingArtistReference, BookingContact, BookingContactLocation, BookingEmailTemplate,
-    BookingFollowUp, BookingGig, BookingLocation, BookingOpportunity, BookingMembershipRole, BookingSettings)
+    BookingFollowUp, BookingGig, BookingLocation, BookingOpportunity, BookingMembershipRole, BookingSettings,
+    BookingSuppression)
 from .services.jobs import process_batch
+from .services.records import remember_aliases
 
 
 class ContactLocationTests(TestCase):
@@ -19,6 +21,59 @@ class ContactLocationTests(TestCase):
         self.role = BookingMembershipRole.objects.create(membership=self.membership, role='booking_manager')
         BookingSettings.objects.create(group=self.band, enabled=True)
         self.client.force_login(self.manager)
+
+    def test_blacklist_shows_direct_and_linked_reasons_once_per_record(self):
+        venue = BookingLocation.objects.create(group=self.band, name='Riverside', city='Tacoma', state='WA')
+        buyer = BookingContact.objects.create(group=self.band, name='Jamie', email='buyer@example.org')
+        BookingContactLocation.objects.create(group=self.band, contact=buyer, location=venue)
+        show = BookingOpportunity.objects.create(group=self.band, venue=venue, contact=buyer,
+            name='Summer concert', event_date=date(2027, 7, 12), event_year=2027)
+        self.client.post(reverse('booking:location_detail', args=[venue.pk]),
+            {'action': 'blacklist', 'reason': 'Room closed'})
+        remember_aliases(buyer)
+        rule = BookingSuppression.objects.create(group=self.band, kind='email', value=buyer.email,
+            reason='Buyer opted out', do_not_contact=True)
+        buyer.email = 'new@example.org'
+        buyer.save()
+        BookingSuppression.objects.create(group=self.band, kind='identity', value=str(show.identity),
+            reason='Date unavailable')
+        url = reverse('booking:blacklist')
+        page = self.client.get(url)
+        self.assertContains(page, f'href="{url}" class="sidebar-nav-item active">Blacklist')
+        self.assertContains(page, reverse('booking:location_detail', args=[venue.pk]))
+        self.assertContains(page, reverse('booking:contact_detail', args=[buyer.pk]))
+        self.assertContains(page, reverse('booking:record_detail', args=['opportunities', show.pk]), count=1)
+        self.assertContains(page, 'Tacoma, WA')
+        self.assertContains(page, buyer.email)
+        self.assertContains(page, 'Room closed', count=2)
+        self.assertContains(page, 'Buyer opted out', count=2)
+        self.assertContains(page, 'Via Riverside')
+        self.assertContains(page, 'Via Jamie')
+        self.assertContains(page, 'Date unavailable', count=1)
+        self.assertContains(page, f"{reverse('booking:suppressions')}#restriction-{rule.pk}")
+        self.client.post(reverse('booking:restore_suppression', args=[rule.pk]))
+        page = self.client.get(url)
+        self.assertContains(page, 'No blacklisted contacts.')
+        self.assertNotContains(page, 'Buyer opted out')
+        self.assertContains(page, 'Via Riverside')
+        self.assertContains(self.client.get(reverse('booking:suppressions')), 'Buyer opted out')
+
+    def test_blacklist_excludes_other_bands_archived_and_unrestricted_records(self):
+        for group, name, archived in [(self.band, 'Merged venue', True), (self.other, 'Private venue', False)]:
+            venue = BookingLocation.objects.create(group=group, name=name, is_archived=archived)
+            BookingSuppression.objects.create(group=group, kind='identity', value=str(venue.identity),
+                reason='Excluded venue')
+        BookingContact.objects.create(group=self.band, name='Available buyer', email='hello@example.org')
+        BookingSuppression.objects.create(group=self.other, kind='domain', value='example.org', reason='Private rule')
+        url = reverse('booking:blacklist')
+        page = self.client.get(url)
+        self.assertContains(page, 'No blacklisted venues or locations.')
+        self.assertContains(page, 'No blacklisted contacts.')
+        self.assertContains(page, 'No blacklisted opportunities.')
+        for text in ('Excluded venue', 'Private venue', 'Private rule', 'Merged venue', 'Available buyer'):
+            self.assertNotContains(page, text)
+        BookingSettings.objects.filter(group=self.band).update(enabled=False)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_location_contact_search_is_band_scoped_and_preserves_selection(self):
         current = BookingContact.objects.create(group=self.band, name='Zoe', email='zoe@example.org')
@@ -144,11 +199,81 @@ class ContactLocationTests(TestCase):
         BookingLocation.objects.create(group=self.other, name='Foreign pin', latitude=12, longitude=34)
         response = self.client.get(reverse('booking:locations'))
         self.assertEqual(response.context['map_locations'], [{
-            'name': 'Local pin', 'lat': 0.0, 'lng': 0.0,
+            'name': 'Local pin', 'type': 'venue', 'lat': 0.0, 'lng': 0.0,
             'url': reverse('booking:location_detail', args=[pin.pk]),
         }])
         self.assertContains(response, 'No coordinates')
         self.assertNotContains(response, 'Foreign pin')
+
+    def test_location_map_legend_and_points_cover_all_location_types(self):
+        for i, (kind, label) in enumerate(BookingLocation.Type.choices):
+            BookingLocation.objects.create(group=self.band, name=label, location_type=kind,
+                latitude=47, longitude=-122 + i)
+        response = self.client.get(reverse('booking:locations'))
+        self.assertCountEqual([point['type'] for point in response.context['map_locations']],
+            BookingLocation.Type.values)
+        for kind in BookingLocation.Type.values:
+            self.assertContains(response, f'data-map-type="{kind}"', count=1)
+        self.assertContains(response, 'land-110m.geojson')
+        empty = self.client.get(reverse('booking:locations'), {'q': 'missing'})
+        self.assertNotContains(empty, 'booking-map-legend')
+        self.assertNotContains(empty, 'booking/location_map.js')
+
+    def test_contact_and_opportunity_details_share_booking_links_and_activity(self):
+        from .models import BookingEvidence
+        contact = BookingContact.objects.create(group=self.band, name='Jamie Lee', phone='555-0134',
+            email='buyer@example.org', website='https://example.org/', booking_form='https://example.org/apply',
+            contact_preference='artist_email', notes='Call in the afternoon.')
+        BookingEvidence.objects.create(group=self.band, record_identity=contact.identity, source_type='lead_import',
+            field_name='discovery', import_fields={'contact_url': 'https://example.org/contact',
+                'official_url': contact.website, 'social_media_url': 'https://instagram.com/summershows'})
+        place = BookingLocation.objects.create(group=self.band, name='Lakefront Park', city='Tacoma', state='WA',
+            latitude=47.25, longitude=-122.44)
+        BookingContactLocation.objects.create(group=self.band, contact=contact, location=place)
+        fields = dict(group=self.band, venue=place, contact=contact, event_date=date(2027, 7, 10), event_year=2027)
+        show = BookingOpportunity.objects.create(name='Summer festival', stage='applied', expected_fee=650,
+            fee_evidence='Published rate', application_url='https://example.org/application', **fields)
+        gig = BookingGig.objects.create(name='Market show', **fields)
+        BookingOpportunity.objects.create(name='Old show', is_archived=True, **fields)
+        reminder = BookingFollowUp.objects.create(group=self.band, opportunity=show,
+            note='Confirm set time', due_date=date(2027, 6, 1))
+        contact_url = reverse('booking:contact_detail', args=[contact.pk])
+        opportunity_url = reverse('booking:record_detail', args=['opportunities', show.pk])
+        profile = self.client.get(contact_url)
+        self.assertContains(profile, 'Back to Contacts')
+        self.assertContains(profile, 'Tacoma, WA')
+        self.assertContains(profile, 'Call in the afternoon.')
+        self.assertContains(profile, opportunity_url)
+        self.assertContains(profile, gig.get_absolute_url())
+        self.assertNotContains(profile, 'Old show')
+        # The imported evidence also links to the original website.
+        self.assertContains(profile, 'href="https://example.org/" target="_blank"', count=1)
+        opportunity = self.client.get(opportunity_url)
+        self.assertContains(opportunity, 'Back to Opportunities')
+        self.assertContains(opportunity, contact_url)
+        self.assertContains(opportunity, 'marker=47.250000,-122.440000')
+        self.assertContains(opportunity, 'Applied')
+        self.assertContains(opportunity, 'Saturday, July 10, 2027')
+        self.assertContains(opportunity, '$650.00')
+        self.assertContains(opportunity, show.application_url)
+        self.assertContains(opportunity, reverse('booking:complete_followup', args=[reminder.pk]))
+        self.assertContains(opportunity, reverse('booking:confirm_gig', args=[show.pk]))
+        self.assertContains(opportunity, 'id="id_note"', count=1)
+        self.assertContains(opportunity, 'id="id_followup_note"')
+        for page in (profile, opportunity):
+            self.assertContains(page, reverse('booking:location_detail', args=[place.pk]))
+            self.assertContains(page, 'mailto:buyer@example.org')
+            self.assertContains(page, 'tel:555-0134')
+            self.assertContains(page, 'href="https://example.org/contact"')
+            self.assertContains(page, 'href="https://instagram.com/summershows"')
+            self.assertContains(page, 'Sources and evidence')
+            self.assertContains(page, 'Record controls')
+        BookingSuppression.objects.create(group=self.band, kind='email', value=contact.email, reason='Opted out')
+        for url in (opportunity_url, contact_url):
+            blocked = self.client.get(url)
+            self.assertContains(blocked, 'Outreach blocked')
+            self.assertNotContains(blocked, 'mailto:buyer@example.org')
+            self.assertNotContains(blocked, 'Create outreach draft')
 
     def test_location_detail_combines_address_and_links_its_booking_records(self):
         from .models import BookingGig

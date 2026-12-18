@@ -2,6 +2,27 @@
 <section class="booking-panel booking-map-panel" aria-labelledby="locations-map-title">
   <h2 id="locations-map-title">Location map</h2>
   {% if map_locations %}
+    <ul class="booking-map-legend" aria-label="Location types">
+      {% for value, label in location_types %}
+        <li data-map-type="{{ value }}">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            {% if value == 'venue' %}
+              <path d="M3 10 12 3l9 7M5 9v12h14V9M10 21v-7h4v7"/>
+            {% elif value == 'event' %}
+              <rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18M8 15h3"/>
+            {% elif value == 'festival' %}
+              <path d="m3 21 11-18M21 21 10 3M3 21h18M9 21l3-6 3 6"/>
+            {% elif value == 'concert_series' %}
+              <path d="M9 17V5l11-2v12M9 9l11-2"/><circle cx="6" cy="17" r="3"/><circle cx="17" cy="15" r="3"/>
+            {% else %}
+              <circle cx="12" cy="12" r="5" fill="currentColor"/>
+            {% endif %}
+          </svg>
+          {{ label }}
+        </li>
+      {% endfor %}
+    </ul>
     {{ map_locations|json_script:"booking-location-points" }}
     <div id="booking-location-map" class="booking-location-map" data-basemap="{% static 'booking/land-110m.geojson' %}" aria-label="Map of booking locations" hidden></div>
     <p id="booking-map-status" role="status">Loading map…</p>

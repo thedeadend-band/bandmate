@@ -1,0 +1,139 @@
+{% extends "player/base.html" %}
+{% load player_tags static %}
+{% block title %}{{ record.name }} · {{ kind|capfirst }} · Booking{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'booking/location_detail.css' %}?v=2">
+<link rel="stylesheet" href="{% static 'booking/contact_activity.css' %}">
+{% endblock %}
+{% block content %}
+<article class="location-page feature-content booking-detail">
+  {% url 'booking:record_edit' kind record.pk as edit_url %}
+  <a class="back-link" href="{% if kind == 'contacts' %}{% url 'booking:contacts' %}{% else %}{% url 'booking:directory' kind %}{% endif %}">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>Back to {{ kind|capfirst }}
+  </a>
+  <header class="location-heading">
+    <div class="location-title">
+      <h1 class="page-title">{{ record.name }}</h1>
+      {% if kind == 'opportunities' %}<span class="location-type">{{ record.get_stage_display }}</span>{% endif %}
+    </div>
+    <div class="location-actions">
+      {% if kind == 'opportunities' %}
+        {% if record.gig %}<a class="btn btn-add" href="{{ record.gig.get_absolute_url }}">View gig</a>
+        {% elif can_edit and not blocked %}<a class="btn btn-add" href="{% url 'booking:confirm_gig' record.pk %}">Confirm gig</a>{% endif %}
+      {% endif %}
+      {% if can_edit %}
+        <a class="btn {% if kind == 'contacts' %}btn-add{% else %}btn-secondary{% endif %}" href="{{ edit_url }}">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16 13-13 4 4-13 13-5 1zM14 6l4 4"/></svg>
+          Edit {{ record_label }}
+        </a>
+        <a class="btn btn-secondary" href="{% url 'booking:record_delete' kind record.pk %}">Delete {{ record_label }}</a>
+      {% endif %}
+    </div>
+    <div class="location-address">
+      {% if kind == 'opportunities' %}
+        <span><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/></svg>
+          {% if record.event_date %}{{ record.event_date|date:"l, F j, Y" }}{% else %}{{ record.event_year }} · Date pending{% endif %}
+        </span>
+        <span>{{ record.get_priority_display }} priority</span>
+      {% else %}
+        {% include "booking/contact_activity.html" with detail=True %}
+      {% endif %}
+      <span data-home-distance {% if home_distance == None %}hidden{% endif %}>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 10 9-8 9 8v11h-7v-7h-4v7H3z"/></svg>
+        {% if kind == 'contacts' %}Nearest location ·&nbsp;{% endif %}<span data-miles>{{ home_distance|floatformat:1 }}</span> mi from home
+      </span>
+    </div>
+  </header>
+  {% include "booking/detail_status.html" %}
+  {% if kind == 'opportunities' %}
+    {% if not record.event_date or not record.venue_id or not record.contact_id %}
+      <p role="status">Edit this opportunity to complete its location, booking contact, or event date.</p>
+    {% endif %}
+  {% endif %}
+
+  <div class="location-layout">
+    <div class="location-info">
+      {% if kind == 'opportunities' %}
+      <section>
+        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h4"/></svg>Application</h2>
+        <dl class="location-facts">
+          <div><dt>Applications open</dt><dd>{{ record.application_open_date|default:"Not listed" }}</dd></div>
+          <div><dt>Verified deadline</dt><dd>{{ record.verified_deadline|default:"Not listed" }}</dd></div>
+          {% if record.expected_fee != None %}<div><dt>Expected fee</dt><dd>${{ record.expected_fee|floatformat:"2g" }}</dd></div>{% endif %}
+        </dl>
+        {% if record.fee_evidence %}<p class="feature-prewrap">{{ record.fee_evidence }}</p>{% endif %}
+        {% if record.application_url %}<div class="location-links"><a href="{{ record.application_url }}" target="_blank" rel="noopener noreferrer">Application form ↗</a></div>{% endif %}
+      </section>
+      {% endif %}
+
+      <section>
+        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/></svg>
+          {% if kind == 'contacts' %}Contact details{% else %}Booking contact{% endif %}
+        </h2>
+        {% if contact %}
+          {% if kind == 'opportunities' %}<a class="location-contact" href="{% url 'booking:contact_detail' contact.pk %}">{{ contact.name }} →</a>{% endif %}
+          <dl class="location-facts">
+            {% if contact.contact_preference %}<div><dt>Preferred method</dt><dd>{{ contact.get_contact_preference_display }}</dd></div>{% endif %}
+            {% if contact.email %}<div><dt>Email</dt><dd>{% if no_contact %}{{ contact.email }}{% else %}<a href="mailto:{{ contact.email }}">{{ contact.email }}</a>{% endif %}</dd></div>{% endif %}
+            {% if contact.phone %}<div><dt>Phone</dt><dd>{% if no_contact %}{{ contact.phone }}{% else %}<a href="tel:{{ contact.phone }}">{{ contact.phone }}</a>{% endif %}</dd></div>{% endif %}
+            {% if kind == 'contacts' and contact.tags %}<div><dt>Tags</dt><dd>{{ contact.tags }}</dd></div>{% endif %}
+            {% if kind == 'contacts' and contact.checked_on %}<div><dt>Last checked</dt><dd>{{ contact.checked_on }}</dd></div>{% endif %}
+          </dl>
+          {% if websites %}
+            <div class="location-links">
+              {% for url, label in websites.items %}
+                {% if no_contact %}<span>{{ label }} · {{ url }}</span>{% else %}<a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ label }} ↗</a>{% endif %}
+              {% endfor %}
+            </div>
+          {% elif not contact.email and not contact.phone %}
+            <p>No contact methods saved.{% if can_edit and kind == 'contacts' %} <a href="{{ edit_url }}#id_email">Add contact details</a>{% endif %}</p>
+          {% endif %}
+        {% else %}
+          <p>No booking contact linked.</p>
+        {% endif %}
+        {% if kind == 'opportunities' %}
+          <p class="detail-activity">{% include "booking/contact_activity.html" with detail=True %}</p>
+          {% include "booking/manual_outreach.html" %}
+        {% endif %}
+      </section>
+      {% include "booking/detail_notes.html" %}
+      {% if kind == 'opportunities' and record.history_evidence %}
+        <section>
+          <h2>Booking history</h2>
+          <p>Previous booking · {{ record.prior_booking|yesno:"Yes,No" }} · {{ record.get_response_status_display }}</p>
+          <div class="feature-prewrap">{{ record.history_evidence }}</div>
+        </section>
+      {% endif %}
+    </div>
+
+    {% if kind == 'contacts' %}
+      <section class="booking-panel detail-locations">
+        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></svg>Locations ({{ locations|length }})</h2>
+        {% for place in locations %}
+          <div class="detail-row">
+            <a href="{% url 'booking:location_detail' place.pk %}">{{ place.name }} →</a>
+            <p>{{ place.get_location_type_display }}{% if place.city %} · {{ place.city }}{% endif %}{% if place.state %}{% if place.city %}, {% else %} · {% endif %}{{ place.state }}{% endif %}{% if place.home_distance != None %} · {{ place.home_distance|floatformat:1 }} mi from home{% endif %}{% if place.blacklisted %} · Blacklisted{% endif %}</p>
+          </div>
+        {% empty %}
+          <p>No locations linked.</p>
+        {% endfor %}
+        {% if can_edit %}<a class="btn btn-secondary" href="{{ edit_url }}#id_locations">Manage locations</a>{% endif %}
+      </section>
+    {% elif record.venue_id %}
+      <section class="detail-venue">
+        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></svg>Location</h2>
+        <a href="{% url 'booking:location_detail' record.venue_id %}">{{ record.venue.name }} →</a>
+        <p>{{ record.venue.get_location_type_display }}{% if address %} · {{ address }}{% endif %}</p>
+        {% include "booking/detail_map.html" with place=record.venue %}
+      </section>
+    {% endif %}
+  </div>
+
+  {% if kind == 'contacts' %}
+    {% include "booking/detail_related.html" %}
+  {% else %}
+    {% include "booking/opportunity_activity.html" %}
+  {% endif %}
+  {% include "booking/detail_sources.html" %}
+</article>
+{% endblock %}

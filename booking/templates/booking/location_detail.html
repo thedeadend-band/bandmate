@@ -28,15 +28,7 @@
       <span data-home-distance {% if home_distance == None %}hidden{% endif %}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 10 9-8 9 8v11h-7v-7h-4v7H3z"/></svg><span data-miles>{{ home_distance|floatformat:1 }}</span> mi from home</span>
     </div>
   </header>
-  {% if record.is_archived %}<p role="status">This source record was merged and is archived.</p>{% endif %}
-  {% if no_contact %}
-    <div class="booking-panel" role="status">
-      <strong>{% if blocked %}Location blacklisted · {% endif %}Outreach blocked</strong>
-      {% if restriction %}<p class="feature-prewrap">{{ restriction.reason }}</p>{% endif %}
-      <a href="{% url 'booking:suppressions' %}{% if restriction %}#restriction-{{ restriction.pk }}{% endif %}">Manage blacklist &amp; opt-outs</a>
-    </div>
-  {% endif %}
-
+  {% include "booking/detail_status.html" %}
   <div class="location-layout">
     <div class="location-info">
       <section>
@@ -75,12 +67,7 @@
           </details>
         {% endif %}
       </section>
-      {% if record.notes %}
-      <section>
-        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 3h16v12l-6 6H4zM14 21v-6h6M8 8h8M8 12h4"/></svg>Notes</h2>
-        <div class="feature-prewrap">{{ record.notes|urlize }}</div>
-      </section>
-      {% endif %}
+      {% include "booking/detail_notes.html" %}
       {% if record.website or facts %}
       <section>
         <h2><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>Location details</h2>
@@ -91,75 +78,10 @@
       </section>
       {% endif %}
     </div>
-    <aside class="location-map" aria-label="Location map">
-      <div data-street-map {% if not street_map %}hidden{% endif %}>
-        <iframe title="Map of {{ record.name }}" {% if street_map %}src="{{ street_map.embed }}"{% endif %} loading="lazy" referrerpolicy="strict-origin" allowfullscreen></iframe>
-        <div class="location-map-footer">
-          <span data-coordinates>{{ street_map.coordinates }}</span>
-          <a {% if street_map %}href="{{ street_map.directions }}"{% endif %} data-directions target="_blank" rel="noopener noreferrer">
-            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8z"/></svg>Get directions
-          </a>
-        </div>
-      </div>
-      {% if not street_map %}
-        <div class="location-unmapped" data-unmapped>
-          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m2 5 7-3 6 3 7-3v17l-7 3-6-3-7 3zM9 2v17m6-14v17"/></svg>
-          <h2>Location not mapped yet</h2>
-          <p>Save coordinates to see this location on the map.</p>
-          {% if can_edit %}
-            {% url 'booking:location_coordinates' record.pk as lookup_url %}
-            {% include 'booking/coordinate_lookup.html' with lookup_url=lookup_url %}
-          {% endif %}
-        </div>
-      {% endif %}
-    </aside>
+    {% include "booking/detail_map.html" with place=record %}
   </div>
 
-  {% if opportunities or gigs or imported_links %}
-    <div class="location-related">
-      {% if opportunities %}
-      <section><h2>Opportunities</h2>
-        {% for item in opportunities %}
-        <a href="{% url 'booking:record_detail' 'opportunities' item.pk %}">{{ item.name }}</a>
-        <p>{{ item.event_date|date:"M j, Y"|default:"Date pending" }} · {{ item.get_stage_display }}{% if item.verified_deadline %} · Apply by {{ item.verified_deadline }}{% endif %}</p>
-        {% endfor %}
-      </section>
-      {% endif %}
-      {% if gigs %}
-      <section><h2>Gigs</h2>
-        {% for item in gigs %}
-        <a href="{{ item.get_absolute_url }}">{{ item.name }}</a>
-        <p>{{ item.event_date|date:"M j, Y"|default:"Date pending" }}{% if item.cancelled_at %} · CANCELLED{% endif %}</p>
-        {% endfor %}
-      </section>
-      {% endif %}
-      {% if imported_links %}
-      <section><h2>Linked peers</h2>
-        <div class="location-links">{% for peer in imported_links %}<a href="{% url 'booking:record_detail' 'artists' peer.pk %}">{{ peer.name }}</a>{% endfor %}</div>
-      </section>
-      {% endif %}
-    </div>
-  {% endif %}
-
-  <details class="location-drawer">
-    <summary>Sources and address history</summary>
-    {% if record.address_original %}<p>Original address · {{ record.address_original }}</p>{% endif %}
-    {% if record.geocoded_address %}<p>Geocoded address · {{ record.geocoded_address }}</p>{% endif %}
-    {% if record.location_evidence %}<p class="feature-prewrap">{{ record.location_evidence }}</p>{% endif %}
-    {% for item in evidence %}
-      <div class="location-source">
-        <strong>{{ item.source_label }} · {{ item.field_label }}</strong> · {% local_timestamp item.created_at %}
-        {% if item.source_ref|slice:":8" == "https://" or item.source_ref|slice:":7" == "http://" %}<a href="{{ item.source_ref }}" target="_blank" rel="noopener noreferrer">Open source ↗</a>{% endif %}
-        {% if item.import_fields %}{% include 'booking/import_details.html' with fields=item.import_fields %}
-        {% elif item.excerpt and item.excerpt != record.location_evidence %}<p class="feature-prewrap">{{ item.excerpt }}</p>{% endif %}
-      </div>
-    {% empty %}{% if not record.location_evidence %}<p>No source evidence recorded.</p>{% endif %}{% endfor %}
-  </details>
-  {% if is_manager and not record.is_archived %}
-  <details class="location-drawer">
-    <summary>Record controls</summary>
-    {% include 'booking/record_controls.html' %}
-  </details>
-  {% endif %}
+  {% include "booking/detail_related.html" %}
+  {% include "booking/detail_sources.html" %}
 </article>
 {% endblock %}
