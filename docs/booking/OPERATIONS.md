@@ -28,6 +28,24 @@ It has an independent lock/timer and works while Booking is OFF. Calendar select
 Google timer, and ordinary pages read the local cache. The legacy feed timer
 is disabled during upgrades.
 
+### Google Calendar reconnection
+
+In **Calendar → Manage Calendars → Connect or select Google calendars**, use
+**Refresh calendar list** to discover calendars on an existing account.
+**Reconnect with editing** renews an editing connection while preserving the
+calendars enabled for gigs. A regular read-only sign-in cannot replace an
+active editing grant. **Switch account to view only** requires confirmation
+and a new sign-in with that account. This disables editing for all its
+calendars in the current band. To disable just one, use **Disable editing**
+in **Manage Calendars**.
+
+If editing access was already lost, choose **Authorize Google event editing**
+in **Manage Calendars** and grant access with the same account. Then choose
+**Verify permissions and enable editing** for each calendar that should
+receive gigs. Wait for the next Google sync or start
+`bandmate-google-calendar-sync.service` to process pending operations.
+Reload **Add Gig** after verification succeeds.
+
 Do not enable provider jobs with production accounts until the release gates below
 are met. Mocked success is not live provider acceptance. Feature changes and
 connection lifecycle events use `GroupAccessAudit`; event changes also have

@@ -180,5 +180,7 @@ class GoogleOAuthState(models.Model):
     session_digest = models.CharField(max_length=64)
     verifier_ciphertext = models.TextField()
     target_calendar = models.ForeignKey(ConnectedCalendar, null=True, on_delete=models.CASCADE)
+    # Only a manager's explicit account-specific confirmation can authorize a downgrade.
+    replace_editing_for = models.ForeignKey(CalendarGoogleAccount, null=True, on_delete=models.CASCADE)
     expires_at = models.DateTimeField()
     consumed = models.BooleanField(default=False)

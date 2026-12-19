@@ -384,6 +384,98 @@ class GoogleCalendarTests(TestCase):
         self.assertEqual(response.status_code, 302)
         return parse_qs(urlparse(response.url).query)
 
+    def complete_oauth(self, params, *, account=None, editing=False):
+        scopes = list(GOOGLE_READ_SCOPES)
+        if editing:
+            scopes.append(GOOGLE_EVENT_WRITE_SCOPE)
+        with patch('calendar_integrations.oauth_views.exchange_code', return_value={
+                'access_token': 'access', 'refresh_token': 'replacement-refresh', 'scope': ' '.join(scopes),
+        }), patch('calendar_integrations.oauth_views.identity', return_value={
+                'email': (account or self.account).email, 'email_verified': True,
+        }), patch('calendar_integrations.oauth_views.calendar_list_from_token', return_value=[]):
+            return self.client.get(reverse('calendar_integrations:google_callback'),
+                {'state': params['state'][0], 'code': 'code'})
+
+    def test_reconnecting_read_only_preserves_editing_and_warns(self):
+        second = ConnectedCalendar.objects.create(account=self.account, name='Private',
+            external_calendar_id='private', access_role='owner', write_enabled=True)
+        original = self.account.refresh_ciphertext
+        generation = self.account.generation
+        url = reverse('calendar_integrations:google_accounts')
+        page = self.client.get(url)
+        self.assertContains(page, 'Reconnect with editing')
+        self.assertContains(page, 'Switch account to view only')
+        params = self.start_oauth()
+        response = self.complete_oauth(params)
+        self.assertRedirects(response, url, fetch_redirect_response=False)
+        self.assertContains(self.client.get(url), 'kept the existing editing connection')
+        self.assertEqual(self.complete_oauth(params).status_code, 400)
+        self.account.refresh_from_db()
+        self.assertEqual(self.account.generation, generation)
+        self.assertEqual(self.account.refresh_ciphertext, original)
+        self.assertIn(GOOGLE_EVENT_WRITE_SCOPE, self.account.granted_scopes)
+        self.assertCountEqual(self.account.calendars.filter(write_enabled=True), [self.calendar, second])
+        self.assertEqual(GoogleOAuthState.objects.get().verifier_ciphertext, '')
+        self.assertContains(self.client.get(reverse('gig_create')), f'value="google:{second.pk}"')
+
+    def test_editing_reconnect_requires_write_consent_and_keeps_calendar_choices(self):
+        second = ConnectedCalendar.objects.create(account=self.account, name='Shows',
+            external_calendar_id='shows', access_role='owner', write_enabled=False)
+        original = self.account.refresh_ciphertext
+        response = self.complete_oauth(self.start_oauth(self.calendar))
+        self.assertContains(self.client.get(response.url), 'Google did not grant event editing')
+        self.account.refresh_from_db()
+        self.assertEqual(self.account.refresh_ciphertext, original)
+        response = self.complete_oauth(self.start_oauth(self.calendar), editing=True)
+        self.assertRedirects(response, reverse('calendar_integrations:sources'))
+        self.account.refresh_from_db()
+        self.assertNotEqual(self.account.refresh_ciphertext, original)
+        self.assertTrue(self.account.calendars.get(pk=self.calendar.pk).write_enabled)
+        self.assertFalse(self.account.calendars.get(pk=second.pk).write_enabled)
+
+    def test_refresh_calendar_list_preserves_editing_without_new_consent(self):
+        original = self.account.refresh_ciphertext
+        url = reverse('calendar_integrations:google_refresh', args=[self.account.pk])
+        self.assertRedirects(self.client.post(url), reverse('calendar_integrations:google_accounts'))
+        self.account.refresh_from_db()
+        self.assertTrue(self.account.calendar_list_requested)
+        self.assertEqual(self.account.refresh_ciphertext, original)
+        self.assertIn(GOOGLE_EVENT_WRITE_SCOPE, self.account.granted_scopes)
+        self.assertTrue(self.account.calendars.get().write_enabled)
+        self.assertFalse(GoogleOAuthState.objects.exists())
+
+    def test_read_only_switch_requires_explicit_confirmation_for_same_band_and_account(self):
+        url = reverse('calendar_integrations:google_connect')
+        data = {'replace_editing_for': self.account.pk}
+        self.assertEqual(self.client.post(url, data).status_code, 400)
+        data['confirm_read_only'] = 'yes'
+        self.assertEqual(self.client.post(url, {**data, 'calendar': self.calendar.pk}).status_code, 400)
+        self.assertEqual(self.client.post(url, {**data, 'replace_editing_for': self.other_account.pk}).status_code, 404)
+        second = CalendarGoogleAccount.objects.create(group=self.group, email='second@example.com',
+            is_connected=True, granted_scopes=[*GOOGLE_READ_SCOPES, GOOGLE_EVENT_WRITE_SCOPE])
+        def start_switch():
+            response = self.client.post(url, data)
+            params = parse_qs(urlparse(response.url).query)
+            self.assertEqual(params['login_hint'], [self.account.email])
+            self.assertNotIn(GOOGLE_EVENT_WRITE_SCOPE, params['scope'][0].split())
+            return params
+        self.assertEqual(self.complete_oauth(start_switch(), account=second).status_code, 400)
+        self.complete_oauth(start_switch(), editing=True)
+        self.assertTrue(self.account.calendars.get().write_enabled)
+        stale = start_switch()
+        self.complete_oauth(self.start_oauth(self.calendar), editing=True)
+        self.assertEqual(self.complete_oauth(stale).status_code, 400)
+        self.assertTrue(self.account.calendars.get().write_enabled)
+        self.assertRedirects(self.complete_oauth(start_switch()), reverse('calendar_integrations:google_accounts'))
+        self.account.refresh_from_db()
+        self.calendar.refresh_from_db()
+        second.refresh_from_db()
+        self.assertIn(GOOGLE_EVENT_WRITE_SCOPE, second.granted_scopes)
+        self.assertNotIn(GOOGLE_EVENT_WRITE_SCOPE, self.account.granted_scopes)
+        self.assertFalse(self.calendar.write_enabled)
+        self.assertEqual(self.calendar.policy_version, 2)
+        self.assertTrue(self.account.is_connected)
+
     def test_oauth_readonly_pkce_single_use_and_encrypted_tokens(self):
         params = self.start_oauth()
         self.assertNotIn(GOOGLE_EVENT_WRITE_SCOPE, params['scope'][0].split())
@@ -393,7 +485,7 @@ class GoogleCalendarTests(TestCase):
         with patch('calendar_integrations.oauth_views.exchange_code', return_value={
                 'access_token': 'access', 'refresh_token': 'brand-new-refresh', 'scope': ' '.join(GOOGLE_READ_SCOPES),
         }), patch('calendar_integrations.oauth_views.identity', return_value={
-                'email': 'band@example.com', 'email_verified': True,
+                'email': 'new-account@example.com', 'email_verified': True,
         }), patch('calendar_integrations.services.google.http_json', side_effect=[
                 {'items': rows[:1], 'nextPageToken': 'next'}, {'items': rows[1:]},
         ]) as calendar_api:
@@ -402,17 +494,21 @@ class GoogleCalendarTests(TestCase):
                 reverse('calendar_integrations:google_accounts'))
             self.assertEqual(self.client.get(url, {'state': params['state'][0], 'code': 'code'}).status_code, 400)
         self.assertIn('pageToken=next', calendar_api.call_args.args[0])
-        self.assertFalse(self.account.calendars.filter(external_calendar_id__in=['rehearsals', 'shows']).exists())
+        new_account = CalendarGoogleAccount.objects.get(group=self.group, email='new-account@example.com')
+        self.assertFalse(new_account.calendars.exists())
         page = self.client.get(reverse('calendar_integrations:google_accounts'))
         self.assertContains(page, 'value="rehearsals"')
         self.assertContains(page, 'value="shows"')
-        self.account.refresh_from_db()
-        self.assertNotIn('brand-new-refresh', self.account.refresh_ciphertext)
-        self.assertEqual(unseal(self.group.pk, 'google-calendar-refresh', self.account.refresh_ciphertext), 'brand-new-refresh')
-        self.assertFalse(self.account.calendar_list_requested)
+        self.assertNotIn('brand-new-refresh', new_account.refresh_ciphertext)
+        self.assertEqual(unseal(self.group.pk, 'google-calendar-refresh', new_account.refresh_ciphertext), 'brand-new-refresh')
+        self.assertFalse(new_account.calendar_list_requested)
+        self.assertTrue(self.account.calendars.get().write_enabled)
         self.assertEqual(GoogleOAuthState.objects.get().verifier_ciphertext, '')
 
     def test_oauth_queues_calendar_list_refresh_when_google_is_unavailable(self):
+        self.account.granted_scopes = list(GOOGLE_READ_SCOPES)
+        self.account.save()
+        self.account.calendars.update(write_enabled=False)
         params = self.start_oauth()
         with patch('calendar_integrations.oauth_views.exchange_code', return_value={
                 'access_token': 'access', 'refresh_token': 'fresh', 'scope': ' '.join(GOOGLE_READ_SCOPES),
