@@ -3,6 +3,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.http import Http404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -30,7 +31,7 @@ def google_payload(op):
 
 def finish(op, status, error=''):
     with transaction.atomic():
-        CalendarWriteOperation.objects.filter(pk=op.pk).update(status=status, error_code=error, updated_at=timezone.now())
+        CalendarWriteOperation.objects.filter(pk=op.pk).update(status=status, error_code=error, retry_at=None, updated_at=timezone.now())
         mutation_audit(op, status)
 
 
@@ -38,7 +39,17 @@ def process_operation(op, client=None):
     if op.status not in ('pending', 'processing'):
         return
     # `processing` at command startup means a prior process may have written.
-    recovering = op.status == 'processing'
+    recovering = op.status == 'processing' and op.action != 'enable'
+    if op.action == 'enable':
+        # The manager and the sync timer can race for the same read-only ACL
+        # lookup. Claim it once and allow recovery after an interrupted request.
+        now = timezone.now()
+        claimed = CalendarWriteOperation.objects.filter(pk=op.pk, action='enable',
+            status__in=['pending', 'processing'], attempts=op.attempts).filter(
+                Q(retry_at__isnull=True) | Q(retry_at__lte=now)
+            ).update(status='processing', retry_at=now + timedelta(minutes=2), updated_at=now)
+        if not claimed:
+            return
     attempting_write = False
     calendar = ConnectedCalendar.objects.select_related('account').get(pk=op.google_calendar_id)
     client = client or GoogleCalendarClient(calendar.account)
@@ -67,13 +78,16 @@ def process_operation(op, client=None):
         booking_gate()
         if op.action == 'enable':
             require_calendar_manager(op.actor, op.group)
+            if str(calendar.policy_version) != op.expected_version:
+                finish(op, 'failed', 'policy_changed')
+                return
             if calendar.account.group_id != op.group_id or not calendar.is_enabled or GOOGLE_EVENT_WRITE_SCOPE not in calendar.account.granted_scopes:
                 raise Http404
         else:
             require_source_write(op.actor, op.group, calendar)
         acl = client.calendar(calendar.external_calendar_id)
         role = acl.get('accessRole', '')
-        ConnectedCalendar.objects.filter(pk=calendar.pk).update(access_role=role)
+        ConnectedCalendar.objects.filter(pk=calendar.pk, account__generation=calendar.account.generation).update(access_role=role)
         if role not in GOOGLE_WRITER_ROLES or acl.get('deleted'):
             raise ProviderError('calendar_write_denied', 403)
         if op.action == 'enable':

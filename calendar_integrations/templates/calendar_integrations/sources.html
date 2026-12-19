@@ -1,38 +1,57 @@
 {% extends "player/base.html" %}
+{% load static player_tags %}
 {% block title %}Calendar Settings – BandMate{% endblock %}
+{% block extra_head %}<style>[data-calendar-status] { scroll-margin-top: calc(var(--navbar-h) + 14px); }</style>{% endblock %}
 {% block content %}
 <a href="{% url 'calendar' %}" class="back-link">Back to Calendar</a>
 <div class="wiz-content feature-content"><h1 class="page-title">Calendar settings · {{ active_group.name }}</h1>
 <h2>Google calendars</h2><p><a href="{% url 'calendar_integrations:google_accounts' %}" class="btn btn-add">Connect or select Google calendars</a></p>
 {% if google_calendars %}
-<p>To add gigs, authorize event editing once per Google account. Then verify each calendar you want to use. BandMate checks permissions during the next calendar sync.</p>
+<p>To add gigs, authorize event editing once per Google account. Then verify each calendar you want to use. BandMate checks with Google immediately and retries temporary failures during calendar sync.</p>
 {% endif %}
 {% for calendar in google_calendars %}
-<section class="booking-panel">
+<section class="booking-panel" id="google-calendar-{{ calendar.pk }}" data-calendar-status
+         {% if calendar.verification %}data-check-pending{% endif %} aria-live="polite">
   <h3>{{ calendar.name }}</h3>
-  <p>{{ calendar.account.email }} · {% if calendar.verification_id %}Verification pending{% elif calendar.write_enabled and not calendar.needs_consent and not calendar.google_read_only and calendar.is_enabled %}Editing enabled{% else %}View only{% endif %}</p>
+  <p>{{ calendar.account.email }} · {% if calendar.needs_consent %}Editing authorization required{% elif calendar.verification %}Verification pending{% elif calendar.write_enabled and not calendar.google_read_only and calendar.is_enabled %}Editing enabled{% else %}View only{% endif %}</p>
+  {% if calendar.last_synced_at %}<p>Last synced {% local_timestamp calendar.last_synced_at %}</p>{% endif %}
   {% if calendar.last_error_code %}<p>{{ calendar.last_error_code }}</p>{% endif %}
   {% if calendar.google_read_only %}
     <p>This Google account has read-only access. Ask the calendar owner for permission to change events, then verify again.</p>
   {% endif %}
-  {% if calendar.verification_id %}
-    <a href="{% url 'calendar_events:operation' calendar.verification_id %}">Check verification status</a>
-  {% elif calendar.needs_consent %}
+  {% if calendar.failed_check and not calendar.needs_consent %}
+    <p role="alert">Verification failed{% if calendar.failed_check.error_code %} ({{ calendar.failed_check.error_code }}){% endif %}.
+      <a href="{% url 'calendar_events:operation' calendar.failed_check.pk %}">View details</a></p>
+  {% endif %}
+  {% if calendar.needs_consent %}
     <form method="post" action="{% url 'calendar_integrations:google_connect' %}">
       {% csrf_token %}<input type="hidden" name="calendar" value="{{ calendar.pk }}">
       <button type="submit" class="btn btn-secondary">Authorize Google event editing</button>
     </form>
+  {% elif calendar.verification %}
+    {% include 'calendar_integrations/verification_pending.html' with check=calendar.verification ready=calendar.can_check_now %}
+    <p><a href="{% url 'calendar_events:operation' calendar.verification.pk %}">Check verification status</a></p>
   {% endif %}
-  {% if calendar.write_enabled or calendar.verification_id or not calendar.needs_consent %}
+  <div class="feature-actions">
+  {% if not calendar.write_enabled and not calendar.needs_consent and calendar.is_enabled %}
+    {% if not calendar.verification or calendar.can_check_now %}
+      <form method="post" action="{% url 'calendar_integrations:write_mode' 'google' calendar.pk %}" data-check-now>
+        {% csrf_token %}
+        <input type="hidden" name="write_enabled" value="true">
+        <input type="hidden" name="verify_now" value="yes">
+        <input type="hidden" name="policy_version" value="{{ calendar.policy_version }}">
+        {% if calendar.verification %}<input type="hidden" name="verification_id" value="{{ calendar.verification.pk }}">{% endif %}
+        <button type="submit" class="btn btn-add">{% if calendar.verification %}Verify now{% else %}Verify permissions and enable editing{% endif %}</button>
+      </form>
+    {% endif %}
+  {% endif %}
+  {% if calendar.write_enabled or calendar.verification %}
     <form method="post" action="{% url 'calendar_integrations:write_mode' 'google' calendar.pk %}">
       {% csrf_token %}
-      {% if calendar.write_enabled or calendar.verification_id %}
-        <button type="submit" class="btn btn-secondary" name="write_enabled" value="false">{% if calendar.verification_id %}Cancel verification{% else %}Disable editing{% endif %}</button>
-      {% else %}
-        <button type="submit" class="btn btn-secondary" name="write_enabled" value="true">Verify permissions and enable editing</button>
-      {% endif %}
+      <button type="submit" class="btn btn-secondary" name="write_enabled" value="false">{% if calendar.verification %}Cancel verification{% else %}Disable editing{% endif %}</button>
     </form>
   {% endif %}
+  </div>
 </section>
 {% endfor %}
 {% if can_manage_gmail %}
@@ -50,3 +69,4 @@
 <h2>Create a local calendar</h2><form method="post" class="wiz-form">{% csrf_token %}{% include "player/feature_form_fields.html" %}<button type="submit" class="btn btn-add">Create calendar</button></form>
 <p><a href="{% url 'calendar_integrations:roles' %}" class="btn btn-secondary">Calendar roles</a></p>
 </div>{% endblock %}
+{% block extra_scripts %}<script defer src="{% static 'calendar_integrations/verification.js' %}"></script>{% endblock %}

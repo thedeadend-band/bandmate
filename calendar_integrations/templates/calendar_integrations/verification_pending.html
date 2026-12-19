@@ -1,0 +1,10 @@
+{% load player_tags %}
+<p>Requested {% local_timestamp check.created_at %}.</p>
+{% if check.status == 'processing' and not ready %}
+  <p>Checking permissions with Google…</p>
+{% elif check.retry_at and not ready %}
+  <p>{% if check.error_code == 'rate_limited' %}Google has temporarily limited requests.{% else %}Google was temporarily unavailable.{% endif %}
+    BandMate will retry during the next calendar sync after {% local_timestamp check.retry_at %}.</p>
+{% else %}
+  <p>Waiting for the next calendar sync.{% if can_manage %} You can also verify now in Calendar Settings.{% endif %}</p>
+{% endif %}

@@ -361,6 +361,96 @@ class GoogleCalendarTests(TestCase):
         self.assertContains(self.client.get(response.url), 'Editing was verified')
         self.provider.write.assert_not_called()
 
+    def test_verify_now_completes_one_pending_check_without_sync_or_event_writes(self):
+        self.calendar.write_enabled = False
+        self.calendar.save()
+        url = reverse('calendar_integrations:write_mode', args=['google', self.calendar.pk])
+        sources = reverse('calendar_integrations:sources')
+        other = ConnectedCalendar.objects.create(account=self.account, name='Second', external_calendar_id='two')
+        self.client.post(reverse('calendar_integrations:write_mode', args=['google', other.pk]), {'write_enabled': 'true'})
+        first = self.client.post(url, {'write_enabled': 'true'})
+        self.assertEqual(self.client.post(url, {'write_enabled': 'true'}).url, first.url)
+        check = CalendarWriteOperation.objects.get(google_calendar=self.calendar)
+        self.assertContains(self.client.get(sources), 'Verify now', count=2)
+        data = {'write_enabled': 'true', 'verify_now': 'yes', 'verification_id': check.pk}
+        with patch('calendar_integrations.views.GoogleCalendarClient', return_value=self.provider):
+            response = self.client.post(url, data, follow=True)
+            self.assertContains(response, 'Editing enabled')
+            self.assertContains(response, 'Verify now', count=1)
+            self.client.post(url, data)
+            process_operation(check, self.provider)  # Timer already had a copy.
+        self.provider.calendar.assert_called_once_with(self.calendar.external_calendar_id)
+        self.provider.events.assert_not_called()
+        self.provider.write.assert_not_called()
+        self.assertEqual(CalendarWriteOperation.objects.get(google_calendar=other).status, 'pending')
+        self.assertContains(self.client.get(reverse('gig_create')), f'value="google:{self.calendar.pk}"')
+
+    def test_immediate_verification_obeys_retry_delay_and_reports_provider_denial(self):
+        self.calendar.write_enabled = False
+        self.calendar.save()
+        url = reverse('calendar_integrations:write_mode', args=['google', self.calendar.pk])
+        self.provider.calendar.side_effect = ProviderError('limited', 429)
+        with patch('calendar_integrations.views.GoogleCalendarClient', return_value=self.provider):
+            data = {'write_enabled': 'true', 'verify_now': 'yes'}
+            page = self.client.post(url, data, follow=True)
+            self.assertContains(page, 'temporarily limited requests')
+            self.assertNotContains(page, 'Verify now')
+            self.client.post(url, data)
+            self.provider.calendar.assert_called_once()
+            op = CalendarWriteOperation.objects.get()
+            self.assertEqual(op.attempts, 1)
+            self.assertEqual(op.status, 'pending')
+            CalendarWriteOperation.objects.update(retry_at=timezone.now() - timedelta(seconds=1))
+            self.provider.calendar.side_effect = None
+            self.provider.calendar.return_value = {'accessRole': 'reader'}
+            page = self.client.post(url, {**data, 'verification_id': op.pk}, follow=True)
+            self.assertContains(page, 'Verification failed')
+            self.assertContains(page, 'calendar_write_denied')
+        self.calendar.refresh_from_db()
+        self.assertFalse(self.calendar.write_enabled)
+        self.provider.write.assert_not_called()
+
+    def test_cancelled_and_foreign_verifications_cannot_be_replayed(self):
+        self.calendar.write_enabled = False
+        self.calendar.save()
+        url = reverse('calendar_integrations:write_mode', args=['google', self.calendar.pk])
+        self.client.post(url, {'write_enabled': 'true'})
+        op = CalendarWriteOperation.objects.get()
+        data = {'write_enabled': 'true', 'verify_now': 'yes', 'verification_id': op.pk}
+        with patch('calendar_integrations.views.GoogleCalendarClient') as client:
+            self.assertEqual(self.client.post(reverse('calendar_integrations:write_mode',
+                args=['google', self.other_calendar.pk]), data).status_code, 404)
+            self.client.post(url, {'write_enabled': 'false'})
+            self.client.post(url, data)
+            self.client.post(url, {'write_enabled': 'true', 'verify_now': 'yes', 'policy_version': '1'})
+            client.assert_not_called()
+        self.assertEqual(CalendarWriteOperation.objects.count(), 1)
+        self.calendar.refresh_from_db()
+        self.assertFalse(self.calendar.write_enabled)
+
+    def test_timer_and_manager_cannot_run_the_same_check_concurrently(self):
+        self.calendar.write_enabled = False
+        self.calendar.save()
+        url = reverse('calendar_integrations:write_mode', args=['google', self.calendar.pk])
+        self.client.post(url, {'write_enabled': 'true'})
+        op = CalendarWriteOperation.objects.get()
+        timer = Mock()
+
+        def during_lookup(calendar_id):
+            process_operation(op, timer)
+            self.client.post(url, {'write_enabled': 'false'})
+            return {'accessRole': 'owner'}
+
+        self.provider.calendar.side_effect = during_lookup
+        with patch('calendar_integrations.views.GoogleCalendarClient', return_value=self.provider):
+            self.client.post(url, {'write_enabled': 'true', 'verification_id': op.pk, 'verify_now': 'yes'})
+        timer.calendar.assert_not_called()
+        self.provider.calendar.assert_called_once()
+        self.calendar.refresh_from_db()
+        op.refresh_from_db()
+        self.assertFalse(self.calendar.write_enabled)
+        self.assertEqual((op.status, op.error_code), ('failed', 'policy_changed'))
+
     def test_write_policy_enable_checks_live_acl_and_stale_disable(self):
         self.calendar.write_enabled = False
         self.calendar.save()

@@ -1,10 +1,14 @@
 {% extends "player/base.html" %}
+{% load static %}
 {% block title %}Calendar Change – BandMate{% endblock %}
 {% block content %}<a href="{% url 'calendar' %}" class="back-link">Back to Calendar</a>
-<div class="wiz-content feature-content"><h1 class="page-title">Calendar change: {{ operation.get_status_display }}</h1>
+<div class="wiz-content feature-content" id="calendar-change-{{ operation.pk }}" data-calendar-status aria-live="polite"
+    {% if check_pending %}data-check-pending{% endif %}>
+<h1 class="page-title">Calendar change: {{ operation.get_status_display }}</h1>
 {% if operation.action == 'enable' %}
-  {% if operation.status == 'pending' or operation.status == 'processing' %}
-    <p>BandMate will check editing permissions for {{ operation.google_calendar.name }} during the next calendar sync. Refresh this page to check the result.</p>
+  {% if check_pending %}
+    <p>{{ operation.google_calendar.name }}</p>
+    {% include 'calendar_integrations/verification_pending.html' with check=operation ready=check_ready %}
   {% elif operation.status == 'succeeded' %}
     <p>Editing was verified for {{ operation.google_calendar.name }}. Reload Add Gig to see the updated calendar list.</p>
   {% elif operation.error_code == 'calendar_write_denied' %}
@@ -12,9 +16,11 @@
   {% else %}
     <p>Editing was not enabled. Check the connection and permissions in Manage Calendars.</p>
   {% endif %}
+  {% if can_manage %}<a href="{% url 'calendar_integrations:sources' %}#google-calendar-{{ operation.google_calendar_id }}">Manage Calendars</a>{% endif %}
 {% elif operation.status == 'pending' or operation.status == 'processing' %}<p>Your reviewed change is queued. It will appear after Google confirms it during synchronization. Refresh this page to check its status.</p>
 {% elif operation.status == 'ambiguous' %}<p>Google's result could not be confirmed. No further write will be attempted automatically. Check Google before making another change.</p>
 {% elif operation.status == 'conflict' %}<p>The event changed in Google. Reload the event and compare before submitting a new change.</p>
 {% elif operation.status == 'succeeded' %}<p>Your calendar change was confirmed.</p>
 {% else %}<p>The change was not applied. Check your calendar connection and permissions, then reload the event.</p>{% endif %}
 {% if operation.error_code %}<p>Status: {{ operation.error_code }}</p>{% endif %}</div>{% endblock %}
+{% block extra_scripts %}{% if operation.action == 'enable' %}<script defer src="{% static 'calendar_integrations/verification.js' %}"></script>{% endif %}{% endblock %}

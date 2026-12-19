@@ -5,9 +5,11 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods
-from player.group_permissions import can_access_band
-from .models import BandmateLocalCalendar, ConnectedCalendar, LocalEvent, GoogleEvent, CalendarWriteOperation, CalendarMutationAudit
+from player.group_permissions import can_access_band, role_for
+from .models import (BandmateLocalCalendar, ConnectedCalendar, LocalEvent, GoogleEvent,
+                     CalendarWriteOperation, CalendarMutationAudit, GroupCalendarRole)
 from .forms import EventForm
 from .permissions import source_write_allowed, require_source_write
 from .services.mutations import submit, EventConflict
@@ -155,4 +157,7 @@ def delete(request, kind, event_id):
 def operation(request, operation_id):
     require_member(request)
     op = get_object_or_404(CalendarWriteOperation, pk=operation_id, group=request.active_group)
-    return render(request, 'calendar_integrations/operation.html', {'operation': op, 'nav_active': 'calendar'})
+    return render(request, 'calendar_integrations/operation.html', {'operation': op, 'nav_active': 'calendar',
+        'check_ready': not op.retry_at or op.retry_at <= timezone.now(),
+        'check_pending': op.action == 'enable' and op.status in ('pending', 'processing'),
+        'can_manage': op.action == 'enable' and role_for(GroupCalendarRole, request.user, request.active_group) == GroupCalendarRole.Role.MANAGER})

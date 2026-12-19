@@ -42,8 +42,12 @@ in **Manage Calendars**.
 If editing access was already lost, choose **Authorize Google event editing**
 in **Manage Calendars** and grant access with the same account. Then choose
 **Verify permissions and enable editing** for each calendar that should
-receive gigs. Wait for the next Google sync or start
-`bandmate-google-calendar-sync.service` to process pending operations.
+receive gigs. This checks the selected calendar's permissions immediately.
+For an existing pending check, choose **Verify now** in Calendar Settings.
+If Google requests a delay, wait until the displayed retry time. The sync
+timer also processes due checks. Starting
+`bandmate-google-calendar-sync.service` manually processes all due calendar
+operations, including queued event writes.
 Reload **Add Gig** after verification succeeds.
 
 Do not enable provider jobs with production accounts until the release gates below

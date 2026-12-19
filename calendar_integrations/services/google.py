@@ -99,10 +99,11 @@ def calendar_list_from_token(token):
 
 
 class GoogleCalendarClient:
-    def __init__(self, account):
+    def __init__(self, account, *, timeout=20):
         self.account_id = account.pk
         self.group_id = account.group_id
         self.generation = account.generation
+        self.timeout = timeout
         self.token = None
 
     def _account(self):
@@ -116,7 +117,7 @@ class GoogleCalendarClient:
         account = self._account()
         if not self.token:
             try:
-                tokens = http_json('https://oauth2.googleapis.com/token', method='POST', form=True, body={
+                tokens = http_json('https://oauth2.googleapis.com/token', method='POST', form=True, timeout=self.timeout, body={
                     **token_parameters(oauth_client(self.group_id)),
                     'refresh_token': unseal(self.group_id, 'google-calendar-refresh', account.refresh_ciphertext),
                     'grant_type': 'refresh_token'})
@@ -132,7 +133,7 @@ class GoogleCalendarClient:
         if params:
             url += '?' + parse.urlencode(params)
         try:
-            return http_json(url, method=method, body=body, token=self.token, etag=etag)
+            return http_json(url, method=method, body=body, token=self.token, etag=etag, timeout=self.timeout)
         except ProviderError as exc:
             if exc.status == 401:
                 self.disconnect()
